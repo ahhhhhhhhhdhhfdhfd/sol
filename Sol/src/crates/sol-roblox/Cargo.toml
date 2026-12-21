@@ -1,0 +1,32 @@
+[package]
+name = "sol-roblox"
+version = "0.4.2"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/sol-org/sol"
+description = "Roblox library for Sol"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = ["mlua"]
+mlua = ["dep:mlua", "dep:sol-utils"]
+
+[dependencies]
+mlua = { version = "0.12.3", optional = true, features = ["luau"] }
+
+glam = "0.34"
+rand = "0.10"
+thiserror = "2.0"
+
+rbx_binary = "3.0"
+rbx_dom_weak = "4.0"
+rbx_reflection = "7.0"
+rbx_reflection_database = "3.0"
+rbx_xml = "3.0"
+
+sol-utils = { version = "0.4.1", optional = true, path = "../sol-utils" }
