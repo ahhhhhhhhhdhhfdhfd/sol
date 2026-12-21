@@ -1,0 +1,75 @@
+[package]
+name = "sol-std"
+version = "0.4.2"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/sol-org/sol"
+description = "Sol standard library"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = [
+    "datetime",
+    "fs",
+    "luau",
+    "net",
+    "process",
+    "regex",
+    "roblox",
+    "serde",
+    "stdio",
+    "task",
+    "ffi",
+    "db",
+    "thread",
+    "image",
+    "archive",
+]
+
+datetime = ["dep:sol-std-datetime"]
+fs = ["dep:sol-std-fs"]
+luau = ["dep:sol-std-luau"]
+net = ["dep:sol-std-net"]
+process = ["dep:sol-std-process"]
+regex = ["dep:sol-std-regex"]
+roblox = ["dep:sol-std-roblox"]
+serde = ["dep:sol-std-serde"]
+stdio = ["dep:sol-std-stdio"]
+task = ["dep:sol-std-task"]
+ffi = ["dep:sol-std-ffi"]
+db = ["dep:sol-std-db"]
+thread = ["dep:sol-std-thread"]
+image = ["dep:sol-std-image"]
+archive = ["dep:sol-std-archive"]
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luau"] }
+mlua-luau-scheduler = { version = "0.3.1", path = "../mlua-luau-scheduler" }
+
+async-channel = "2.3"
+async-fs = "2.1"
+
+serde = { version = "1.0", features = ["derive"] }
+
+sol-utils = { version = "0.4.1", path = "../sol-utils" }
+
+sol-std-datetime = { optional = true, version = "0.4.1", path = "../sol-std-datetime" }
+sol-std-fs = { optional = true, version = "0.4.1", path = "../sol-std-fs" }
+sol-std-luau = { optional = true, version = "0.4.1", path = "../sol-std-luau" }
+sol-std-net = { optional = true, version = "0.4.1", path = "../sol-std-net" }
+sol-std-process = { optional = true, version = "0.4.1", path = "../sol-std-process" }
+sol-std-regex = { optional = true, version = "0.4.1", path = "../sol-std-regex" }
+sol-std-roblox = { optional = true, version = "0.4.2", path = "../sol-std-roblox" }
+sol-std-serde = { optional = true, version = "0.4.1", path = "../sol-std-serde" }
+sol-std-stdio = { optional = true, version = "0.4.1", path = "../sol-std-stdio" }
+sol-std-task = { optional = true, version = "0.4.1", path = "../sol-std-task" }
+sol-std-ffi = { optional = true, version = "0.1.0", path = "../sol-std-ffi" }
+sol-std-db = { optional = true, version = "0.1.0", path = "../sol-std-db" }
+sol-std-thread = { optional = true, version = "0.1.0", path = "../sol-std-thread" }
+sol-std-image = { optional = true, version = "0.1.0", path = "../sol-std-image" }
+sol-std-archive = { optional = true, version = "0.1.0", path = "../sol-std-archive" }

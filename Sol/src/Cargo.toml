@@ -1,0 +1,147 @@
+[workspace]
+resolver = "2"
+default-members = ["crates/sol"]
+members = [
+    "crates/sol",
+    "crates/sol-roblox",
+    "crates/sol-std",
+    "crates/sol-std-datetime",
+    "crates/sol-std-fs",
+    "crates/sol-std-luau",
+    "crates/sol-std-net",
+    "crates/sol-std-process",
+    "crates/sol-std-regex",
+    "crates/sol-std-roblox",
+    "crates/sol-std-serde",
+    "crates/sol-std-stdio",
+    "crates/sol-std-task",
+    "crates/sol-utils",
+    "crates/sol-std-ffi",
+    "crates/sol-std-db",
+    "crates/sol-std-thread",
+    "crates/sol-std-image",
+    "crates/sol-std-archive",
+    "crates/mlua-luau-scheduler",
+]
+
+# Speed profile for the release binary (previously size-tuned:
+# opt-level = "z"). Each knob is justified below; see
+# fix_reports/F_buildprofile.md for the full audit.
+#
+# opt-level = 3, not "s"/"z":
+#   The hot path is the Luau interpreter loop (vendored Luau C/C++
+#   compiled by mlua-sys via cc, which inherits Cargo's OPT_LEVEL)
+#   plus mlua FFI glue and the scheduler poll loop. Size profiles
+#   shrink code by not inlining and compressing cold paths, which
+#   directly taxes interpreter dispatch throughput. The icache
+#   argument for "s" is weak here: the hot loop (lvmExecute) is
+#   small and stays L1i-resident at O3, and when Luau native
+#   codegen is enabled (mlua luau-jit) the generated-code quality
+#   also depends on the VM itself being compiled at O3.
+#   Cost: binary grows (roughly +10-30%); strip = true bounds it.
+#
+# codegen-units = 1 + lto = "fat":
+#   One codegen unit lets LLVM inline/optimize across the whole
+#   crate; fat LTO extends that cross-crate (mlua glue into the
+#   scheduler into sol). ("true" already meant fat; spelled out.)
+#   Cost: link time rises noticeably. Acceptable for a release bin.
+#
+# panic = "unwind" (explicit, kept):
+#   Do NOT switch to "abort". We use the filesystem and other APIs
+#   whose panics must unwind through blocking/async boundaries,
+#   and mlua relies on unwinding to convert Rust callback panics
+#   into catchable Lua errors instead of process aborts.
+#
+# strip = true (kept), debug = false, incremental = false
+#   (explicit): no symbol table in the shipped binary, no debug
+#   info, no incremental artifacts in release. All already the
+#   effective defaults; spelled out so a future profile edit
+#   cannot silently regress them.
+#
+# target-cpu=native is deliberately NOT set here:
+#   Profiles cannot carry rustflags, and .cargo/config.toml (not
+#   covered by this change) holds only the MSVC static-vcruntime
+#   flags. More importantly the shipped binary must run on
+#   unknown machines — standalone `sol build` outputs copy this
+#   executable to other hosts — so -C target-cpu=native would
+#   risk SIGILL on older CPUs. It stays opt-in for local builds:
+#       RUSTFLAGS="-C target-cpu=native" cargo build --release
+#   Expected gain there is small (0-5%, mostly vectorizable std
+#   code; the Luau VM benefits least). Default: off.
+#
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
+debug = false
+incremental = false
+
+# Per-package overrides: mlua's Rust glue, and mlua-sys whose
+# build script compiles the vendored Luau C/C++ VM through cc.
+# cc defaults its optimization level to Cargo's OPT_LEVEL env
+# var; pinning 3 here makes the VM's O3 independent of any future
+# change to the workspace default above. Harmless if Cargo does
+# not propagate the override into the build-script environment.
+# async-executor needs no override: pure Rust, already covered
+# by the workspace opt-level = 3.
+[profile.release.package.mlua]
+opt-level = 3
+
+[profile.release.package.mlua-sys]
+opt-level = 3
+
+# NOTE: no [profile.release.build-override] opt-level override here.
+# mlua-sys compiles the vendored Luau C/C++ VM from its build script,
+# and `cc` inherits the build-script OPT_LEVEL - lowering it to 0 for
+# faster builds measurably pessimized the shipped VM and JIT (JIT-on
+# string concatenation 58.6 ms vs 12.7 ms with JIT off, while stock was
+# 13.5 ms). Build scripts keep the release profile's opt-level = 3.
+# Faster iteration is available through the `fast` profile instead.
+
+# Development profile: fast rebuilds, still optimized enough to measure.
+#
+#   cargo build --profile fast -p sol
+#
+# Differences from release: thin (parallel) LTO instead of fat, 16 codegen
+# units, opt-level 2, incremental on. Expect a large cut in link and codegen
+# time at a small runtime cost - use `release` for shipping numbers and
+# `fast` while iterating.
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = "thin"
+codegen-units = 16
+incremental = true
+strip = false
+debug = false
+
+# Lints for all crates in the workspace
+#
+# 1. Error on all lints by default, then make cargo + clippy pedantic lints just warn
+# 2. Selectively allow some lints that are _too_ pedantic, such as:
+#    - Casts between number types
+#    - Module naming conventions
+#    - Imports and multiple dependency versions
+[workspace.lints.clippy]
+all = { level = "deny", priority = -3 }
+cargo = { level = "warn", priority = -2 }
+pedantic = { level = "warn", priority = -1 }
+
+cast_lossless = { level = "allow", priority = 1 }
+cast_possible_truncation = { level = "allow", priority = 1 }
+cast_possible_wrap = { level = "allow", priority = 1 }
+cast_precision_loss = { level = "allow", priority = 1 }
+cast_sign_loss = { level = "allow", priority = 1 }
+
+similar_names = { level = "allow", priority = 1 }
+unnecessary_wraps = { level = "allow", priority = 1 }
+unnested_or_patterns = { level = "allow", priority = 1 }
+unreadable_literal = { level = "allow", priority = 1 }
+
+multiple_crate_versions = { level = "allow", priority = 1 }
+module_inception = { level = "allow", priority = 1 }
+module_name_repetitions = { level = "allow", priority = 1 }
+needless_pass_by_value = { level = "allow", priority = 1 }
+wildcard_imports = { level = "allow", priority = 1 }

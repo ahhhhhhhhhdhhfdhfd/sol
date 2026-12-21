@@ -1,0 +1,77 @@
+[package]
+name = "mlua-luau-scheduler"
+version = "0.3.1"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/sol-org/sol"
+description = "Luau-based async scheduler, using mlua and async-executor"
+readme = "README.md"
+keywords = ["async", "luau", "scheduler"]
+categories = ["asynchronous"]
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-executor = "1.13"
+blocking = "1.6"
+futures-lite = "2.6"
+rustc-hash = "2.1"
+tracing = "0.1"
+
+# Feature notes (speed-profile audit, fix_reports/F_buildprofile.md):
+# - "async" is required: util.rs uses LuaThread::into_async and
+#   traits.rs uses create_async_function / Lua::spawn.
+# - "luau-jit" (= Luau native codegen in mlua-sys) is kept: this
+#   crate doesn't call enable_jit itself, but removing it would
+#   change the default mlua build for downstream users of the
+#   published scheduler for zero gain in the sol binary, where
+#   sol-std-luau enables it anyway (feature unification).
+# - "serialize" REMOVED: nothing in this crate's src/ uses the
+#   serde Value API (no to_value/from_value/serde anywhere), so
+#   it only forced serde + serde-value into every downstream
+#   build. In the sol binary this is a no-op — sol-std-serde
+#   enables mlua/serialize itself — but standalone users of this
+#   crate no longer pay for serde machinery they never call.
+mlua = { version = "0.12.3", features = [
+    "luau",
+    "luau-jit",
+    "async",
+] }
+
+[dev-dependencies]
+async-fs = "2.1"
+async-io = "2.4"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-tracy = "0.12"
+
+[[example]]
+name = "basic_sleep"
+test = true
+
+[[example]]
+name = "basic_spawn"
+test = true
+
+[[example]]
+name = "callbacks"
+test = true
+
+[[example]]
+name = "exit_code"
+test = true
+
+[[example]]
+name = "lots_of_threads"
+test = true
+
+[[example]]
+name = "scheduler_ordering"
+test = true
+
+[[example]]
+name = "tracy"
+test = false

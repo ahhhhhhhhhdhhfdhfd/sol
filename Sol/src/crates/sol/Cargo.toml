@@ -1,0 +1,101 @@
+[package]
+name = "sol"
+version = "0.11.2"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/sol-org/sol"
+description = "A standalone Luau runtime"
+readme = "../../README.md"
+keywords = ["cli", "lua", "luau", "runtime"]
+categories = ["command-line-interface"]
+
+[[bin]]
+name = "sol"
+path = "src/main.rs"
+
+[lib]
+name = "sol"
+path = "src/lib.rs"
+
+[features]
+default = ["std", "cli"]
+
+std-datetime = ["dep:sol-std", "sol-std/datetime"]
+std-fs = ["dep:sol-std", "sol-std/fs"]
+std-luau = ["dep:sol-std", "sol-std/luau"]
+std-net = ["dep:sol-std", "sol-std/net"]
+std-process = ["dep:sol-std", "sol-std/process"]
+std-regex = ["dep:sol-std", "sol-std/regex"]
+std-roblox = ["dep:sol-std", "sol-std/roblox"]
+std-serde = ["dep:sol-std", "sol-std/serde"]
+std-stdio = ["dep:sol-std", "sol-std/stdio"]
+std-task = ["dep:sol-std", "sol-std/task"]
+std-ffi = ["dep:sol-std", "sol-std/ffi"]
+std-db = ["dep:sol-std", "sol-std/db"]
+std-thread = ["dep:sol-std", "sol-std/thread"]
+std-image = ["dep:sol-std", "sol-std/image"]
+std-archive = ["dep:sol-std", "sol-std/archive"]
+
+std = [
+    "std-datetime",
+    "std-fs",
+    "std-luau",
+    "std-net",
+    "std-process",
+    "std-regex",
+    "std-roblox",
+    "std-serde",
+    "std-stdio",
+    "std-task",
+    "std-ffi",
+    "std-db",
+    "std-thread",
+    "std-image",
+    "std-archive",
+]
+
+cli = ["dep:clap", "dep:rustyline", "dep:zip", "dep:sol-std-net"]
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luau", "luau-jit"] }
+mlua-luau-scheduler = { version = "0.3.1", path = "../mlua-luau-scheduler" }
+
+anyhow = "1.0"
+console = "0.16"
+directories = "6.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+async-io = "2.4"
+async-fs = "2.1"
+blocking = "1.6"
+futures-lite = "2.6"
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+sol-std = { optional = true, version = "0.4.2", path = "../sol-std" }
+sol-std-net = { optional = true, version = "0.4.1", path = "../sol-std-net" }
+sol-utils = { version = "0.4.1", path = "../sol-utils" }
+
+### CLI
+
+clap = { optional = true, version = "4.1", features = ["derive"] }
+rustyline = { optional = true, version = "18.0" }
+# zip is used in exactly one place: reading back the GitHub
+# release .zip downloaded by `sol build`
+# (src/cli/build/base_exe.rs). GitHub release assets are
+# deflate-compressed, so "deflate" is the only codec ever
+# exercised. "bzip2" (bzip2-sys C build), "deflate64" and
+# "zstd" (zstd-safe C build, the largest of the three) were
+# trimmed: they cost compile time and binary size, and entries
+# using those methods would now fail extraction with
+# ZipError::unsupported_archive instead of silently working —
+# an acceptable trade since no Sol release asset uses them.
+zip = { optional = true, version = "9.0", default-features = false, features = [
+	"deflate",
+] }

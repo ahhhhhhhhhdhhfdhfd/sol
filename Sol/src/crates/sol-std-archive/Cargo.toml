@@ -1,0 +1,14 @@
+[package]
+name = "sol-std-archive"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luau"] }
+zip = { version = "*", default-features = false, features = ["deflate"] }
+tar = "*"
+flate2 = "*"

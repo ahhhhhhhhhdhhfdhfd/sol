@@ -1,0 +1,24 @@
+[package]
+name = "sol-std-fs"
+version = "0.4.1"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/sol-org/sol"
+description = "Sol standard library - FS"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luau"] }
+
+async-fs = "2.1"
+blocking = "1.6"
+bstr = "1.9"
+futures-lite = "2.6"
+
+sol-utils = { version = "0.4.1", path = "../sol-utils" }
+sol-std-datetime = { version = "0.4.1", path = "../sol-std-datetime" }
