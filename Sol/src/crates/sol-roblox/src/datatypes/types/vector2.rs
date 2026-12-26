@@ -88,7 +88,11 @@ impl LuaUserData for Vector2 {
         methods.add_method(
             "Angle",
             |_, this, (rhs, is_signed): (LuaUserDataRef<Vector2>, Option<bool>)| {
-                let angle = flushed(this.0).angle_to(flushed(rhs.0));
+                let a = flushed(this.0);
+                let b = flushed(rhs.0);
+                // Keep tiny angles and the sign of zero; bound the rounded atan2f by double pi.
+                let angle = f64::from(a.perp_dot(b).atan2(a.dot(b)))
+                    .clamp(-std::f64::consts::PI, std::f64::consts::PI);
                 Ok(if is_signed.unwrap_or(false) {
                     angle
                 } else {
@@ -107,15 +111,15 @@ impl LuaUserData for Vector2 {
         methods.add_method(
             "FuzzyEq",
             |_, this, (rhs, epsilon): (LuaUserDataRef<Vector2>, Option<f32>)| {
-                let epsilon = epsilon.unwrap_or(1e-5);
-                if !(epsilon > 0.0 && epsilon <= 0.1) {
+                let epsilon = epsilon.unwrap_or(1e-5).abs();
+                if epsilon > 0.1 {
                     return Err(LuaError::runtime(
                         "The eps value provided to FuzzyEq should be a small positive value <= 0.1",
                     ));
                 }
-                let eq_x = (rhs.0.x - this.0.x).abs() <= epsilon;
-                let eq_y = (rhs.0.y - this.0.y).abs() <= epsilon;
-                Ok(eq_x && eq_y)
+                // Studio scales each tolerance by the receiver, so order matters.
+                let fuzzy = |a: f32, b: f32| a == b || (a - b).abs() <= (a.abs() + 1.0) * epsilon;
+                Ok(fuzzy(this.0.x, rhs.0.x) && fuzzy(this.0.y, rhs.0.y))
             },
         );
         methods.add_method(

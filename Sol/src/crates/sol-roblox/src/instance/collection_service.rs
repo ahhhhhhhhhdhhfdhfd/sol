@@ -26,7 +26,7 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(methods: &mut M) {
     methods.add_method("HasTag", cs_has_tag);
     methods.add_method("GetTags", cs_get_tags);
     add_class_restricted_method(methods, CLASS_NAME, "GetTagged", cs_get_tagged);
-    add_class_restricted_method(methods, CLASS_NAME, "GetCollection", cs_get_tagged);
+    add_class_restricted_method(methods, CLASS_NAME, "GetCollection", cs_get_collection);
     add_class_restricted_method(
         methods,
         CLASS_NAME,
@@ -62,6 +62,66 @@ fn has_tag_property(inst: &DomInstance, tag: &str) -> bool {
         Some(rbx_dom_weak::types::Variant::Tags(tags)) => tags.iter().any(|value| value == tag),
         _ => false,
     }
+}
+
+/// The canonical userdata of a destroyed instance. Its tag list lives in the
+/// destroy-time snapshot keyed by that userdata, not in the dom.
+fn snapshot_userdata(lua: &Lua, inst: Instance) -> Option<LuaAnyUserData> {
+    match instance_to_lua(lua, inst) {
+        Ok(LuaValue::UserData(userdata)) => Some(userdata),
+        _ => None,
+    }
+}
+
+/// Tags of a destroyed instance, from its snapshot (empty when the snapshot
+/// has already been collected with the userdata).
+pub(crate) fn destroyed_get_tags(lua: &Lua, inst: &Instance) -> Vec<String> {
+    let Some(userdata) = snapshot_userdata(lua, *inst) else {
+        return Vec::new();
+    };
+    super::destroyed::with_state(lua, &userdata, |state| state.tags.clone()).unwrap_or_default()
+}
+
+/// Whether a destroyed instance's snapshot carries `tag`.
+pub(crate) fn destroyed_has_tag(lua: &Lua, inst: &Instance, tag: &str) -> bool {
+    let Some(userdata) = snapshot_userdata(lua, *inst) else {
+        return false;
+    };
+    super::destroyed::with_state(lua, &userdata, |state| {
+        state.tags.iter().any(|held| held == tag)
+    })
+    .unwrap_or(false)
+}
+
+/// Adds `tag` to a destroyed instance's snapshot. Returns whether the tag was
+/// newly added (false when it was already there or the snapshot is gone).
+fn destroyed_add_tag(lua: &Lua, inst: &Instance, tag: &str) -> bool {
+    let Some(userdata) = snapshot_userdata(lua, *inst) else {
+        return false;
+    };
+    super::destroyed::with_state(lua, &userdata, |state| {
+        if state.tags.iter().any(|held| held == tag) {
+            false
+        } else {
+            state.tags.push(tag.to_string());
+            true
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Removes `tag` from a destroyed instance's snapshot. Returns whether it was
+/// present (and therefore removed).
+fn destroyed_remove_tag(lua: &Lua, inst: &Instance, tag: &str) -> bool {
+    let Some(userdata) = snapshot_userdata(lua, *inst) else {
+        return false;
+    };
+    super::destroyed::with_state(lua, &userdata, |state| {
+        let before = state.tags.len();
+        state.tags.retain(|held| held != tag);
+        state.tags.len() != before
+    })
+    .unwrap_or(false)
 }
 
 /**
@@ -277,12 +337,31 @@ fn notify_tag_removed(
     CollectionService tag signals on any change.
 */
 pub(crate) fn add_tagged(lua: &Lua, target: &Instance, tag: &str) {
+    // A destroyed instance still accepts tags: they live in its snapshot,
+    // while the tag-pool events keep firing on the CollectionService.
+    if target.is_destroyed() {
+        if destroyed_has_tag(lua, target, tag) {
+            return;
+        }
+        // The pool is scanned once: services for the event fan-out, and
+        // whether a live instance already holds the tag (deciding TagAdded).
+        // Tags held only by other destroyed snapshots count too.
+        let (services, live_present) = scan_pool(tag);
+        let was_present = live_present || super::destroyed::count_with_tag(lua, tag) > 0;
+        if !destroyed_add_tag(lua, target, tag) {
+            return;
+        }
+        set_pool_tag_present(lua, tag, true);
+        notify_tag_added(lua, target, tag, !was_present, &services);
+        return;
+    }
     if target.has_tag(tag) {
         return;
     }
     // The pool is scanned once: services for the event fan-out, and whether
     // the tag was already held (deciding TagAdded).
-    let (services, was_present) = scan_pool(tag);
+    let (services, live_present) = scan_pool(tag);
+    let was_present = live_present || super::destroyed::count_with_tag(lua, tag) > 0;
     target.add_tag(tag);
     set_pool_tag_present(lua, tag, true);
     notify_tag_added(lua, target, tag, !was_present, &services);
@@ -293,11 +372,24 @@ pub(crate) fn add_tagged(lua: &Lua, target: &Instance, tag: &str) {
     tag signals on any change.
 */
 pub(crate) fn remove_tagged(lua: &Lua, target: &Instance, tag: &str) {
+    if target.is_destroyed() {
+        if !destroyed_has_tag(lua, target, tag) {
+            return;
+        }
+        let (services, live_present) = scan_pool(tag);
+        if !destroyed_remove_tag(lua, target, tag) {
+            return;
+        }
+        let present = live_present || super::destroyed::count_with_tag(lua, tag) > 0;
+        notify_tag_removed(lua, target, tag, !present, &services);
+        return;
+    }
     if !target.has_tag(tag) {
         return;
     }
     target.remove_tag(tag);
-    let (services, present) = scan_pool(tag);
+    let (services, live_present) = scan_pool(tag);
+    let present = live_present || super::destroyed::count_with_tag(lua, tag) > 0;
     notify_tag_removed(lua, target, tag, !present, &services);
 }
 
@@ -335,7 +427,6 @@ fn target_and_tag(
         }
         _ => (*this, vals.first().cloned().unwrap_or(LuaValue::Nil)),
     };
-    base::ensure_not_destroyed(&target)?;
     let tag = base::cast_string_arg(&tag_val)?;
     Ok((target, tag))
 }
@@ -354,6 +445,9 @@ fn cs_remove_tag(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<(
 
 fn cs_has_tag(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<bool> {
     let (target, tag) = target_and_tag(lua, this, args)?;
+    if target.is_destroyed() {
+        return Ok(destroyed_has_tag(lua, &target, &tag));
+    }
     Ok(target.has_tag(&tag))
 }
 
@@ -366,13 +460,34 @@ fn cs_get_tags(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<Vec
         )?,
         _ => *this,
     };
-    base::ensure_not_destroyed(&target)?;
+    if target.is_destroyed() {
+        return Ok(destroyed_get_tags(lua, &target));
+    }
     Ok(target.get_tags())
 }
 
 fn cs_get_tagged(lua: &Lua, this: &Instance, tag: String) -> LuaResult<LuaValue> {
     base::ensure_not_destroyed(this)?;
     instances_to_lua(lua, pool_tagged(&tag))
+}
+
+fn pool_of_class(class_name: &str) -> Vec<Instance> {
+    let mut out = Vec::new();
+    walk_pool(|dom_id, referent, inst| {
+        if inst.class.as_str() == class_name {
+            out.push(Instance::from_dom_instance(dom_id, referent, inst));
+        }
+        false
+    });
+    out
+}
+
+/// `GetCollection(class)` - the deprecated class query behind the old
+/// collection classes. CollectionService.yaml documents it as "all instances
+/// of a given class which are in the DataModel", not a tag lookup.
+fn cs_get_collection(lua: &Lua, this: &Instance, class_name: String) -> LuaResult<LuaValue> {
+    base::ensure_not_destroyed(this)?;
+    instances_to_lua(lua, pool_of_class(&class_name))
 }
 
 fn cs_get_all_tags(_lua: &Lua, this: &Instance) -> LuaResult<Vec<String>> {

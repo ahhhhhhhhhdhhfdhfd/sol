@@ -40,6 +40,7 @@ fn create_all_exports(lua: Lua) -> LuaResult<Vec<(&'static str, LuaValue)>> {
         export::<Path2DControlPoint>(lua.clone())?,
         export::<PathWaypoint>(lua.clone())?,
         export::<PhysicalProperties>(lua.clone())?,
+        export::<Random>(lua.clone())?,
         export::<Ray>(lua.clone())?,
         export::<Rect>(lua.clone())?,
         export::<TweenInfo>(lua.clone())?,

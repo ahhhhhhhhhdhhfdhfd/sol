@@ -38,12 +38,6 @@ pub fn module(lua: Lua) -> LuaResult<LuaTable> {
     let task_wait_env = TableBuilder::new(lua.clone())?
         .with_value("error", lua.globals().get::<LuaFunction>("error")?)?
         .with_value("type", lua.globals().get::<LuaFunction>("type")?)?
-        .with_value(
-            "running",
-            lua.globals()
-                .get::<LuaTable>("coroutine")?
-                .get::<LuaFunction>("running")?,
-        )?
         .with_value("wait_core", wait_core)?
         .build_readonly()?;
     let task_wait = lua
@@ -114,42 +108,18 @@ return function(...)
     if secs ~= nil and type(secs) ~= "number" then
         error("invalid argument #1 to 'wait' (number expected, got " .. type(secs) .. ")", 2)
     end
-    return wait_core(secs, running())
+    return wait_core(secs)
 end
 "##;
 
-/**
-    Returns `(elapsed, thread)` like Roblox `task.wait`: the wall time the
-    calling thread spent yielded, and the calling thread itself (captured
-    by the Lua wrapper via `coroutine.running()`).
-*/
-async fn wait(_: Lua, (secs, thread): (Option<f64>, LuaThread)) -> LuaResult<(f64, LuaThread)> {
+async fn wait(_: Lua, secs: Option<f64>) -> LuaResult<f64> {
     let start = Instant::now();
-    // NOTE: We must guarantee that the task.wait API always yields
-    // from a lua perspective, even if sleep/timer completes instantly.
-    // The timer below (>= 1ms) cannot complete without pending at least
-    // once, so this single yield is sufficient.
+    // Yield even if the timer is ready by the time we poll it.
     yield_now().await;
-    // One millisecond is a reasonable minimum sleep duration,
-    // anything lower than this runs the risk of completing the
-    // the below timer instantly, without giving control to the OS ...
-    //
-    // NOTE: We use `try_from_secs_f64` and fall back to the minimum duration
-    // since `from_secs_f64` panics on non-finite or out-of-range inputs (NaN,
-    // negative, or overflowing values) - this matches Roblox treating such
-    // `task.wait` arguments leniently instead of crashing the process.
-    // Explicit zero/negative waits only need to yield once: arming a timer
-    // for them rounds up to one OS tick (measured 15.6 ms on Windows), which
-    // dwarfs the requested wait. A nil argument keeps the timer - genuine
-    // Roblox `task.wait()` waits one heartbeat/frame.
-    if let Some(s) = secs
-        && s <= 0.0
-    {
-        return Ok((start.elapsed().as_secs_f64(), thread));
-    }
+    // Zero and omitted waits share a timer tick so loops can't busy-spin.
     let duration = Duration::try_from_secs_f64(secs.unwrap_or_default())
         .unwrap_or(Duration::ZERO)
         .max(Duration::from_millis(1));
     let _ = Timer::after(duration).await;
-    Ok((start.elapsed().as_secs_f64(), thread))
+    Ok(start.elapsed().as_secs_f64())
 }

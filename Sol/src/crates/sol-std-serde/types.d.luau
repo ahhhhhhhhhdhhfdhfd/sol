@@ -152,9 +152,10 @@ end
 
 	@param format The format to use
 	@param encoded The string to decode
+	@param jsonNull Optional replacement for JSON null, including nested values. Defaults to nil.
 	@return The decoded lua value
 ]=]
-function serde.decode(format: EncodeDecodeFormat, encoded: buffer | string): any
+function serde.decode(format: EncodeDecodeFormat, encoded: buffer | string, jsonNull: any?): any
 	return nil :: any
 end
 

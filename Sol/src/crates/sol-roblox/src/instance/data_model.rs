@@ -14,13 +14,13 @@ use crate::{
             add_class_restricted_getter, add_class_restricted_method, add_class_restricted_setter,
             get_or_create_property_ref_instance,
         },
-        instance::{class_exists, class_is_a_service},
+        instance::{class_exists, class_is_a_service, find_property_info},
     },
 };
 
 use super::{
-    Instance, base, base::format_luau_number, humanoid, instance_to_lua, instances_to_lua,
-    opt_instance_to_lua, registry::InstanceRegistry, signals,
+    Instance, base, base::format_luau_number, humanoid, instance_error_display, instance_to_lua,
+    instances_to_lua, opt_instance_to_lua, registry::InstanceRegistry, signals,
 };
 
 pub const CLASS_NAME: &str = "DataModel";
@@ -1596,8 +1596,42 @@ fn add_http_service_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
     add_class_restricted_method(m, HTTP_SERVICE_CLASS, "GetHttpEnabled", http_get_enabled);
     add_class_restricted_method(m, HTTP_SERVICE_CLASS, "SetHttpEnabled", http_set_enabled);
     // GetAsync is shared with the data/memory stores: see add_shared_store_methods.
-    add_class_restricted_method(m, HTTP_SERVICE_CLASS, "PostAsync", http_post_async);
-    add_class_restricted_method(m, HTTP_SERVICE_CLASS, "RequestAsync", http_request_async);
+    // PostAsync/RequestAsync are async methods because their custom overrides
+    // and @sol/net may yield - a sync Rust callback can not resume a yield.
+    m.add_async_method(
+        "PostAsync",
+        |lua, this, args: LuaMultiValue| async move {
+            if this.is_destroyed() {
+                return Err(LuaError::RuntimeError(
+                    "Instance has been destroyed".to_string(),
+                ));
+            }
+            if !this.is_a(HTTP_SERVICE_CLASS) {
+                return Err(LuaError::RuntimeError(format!(
+                    "PostAsync is not a valid member of {}",
+                    instance_error_display(&this)
+                )));
+            }
+            http_post_async(lua, *this, args).await
+        },
+    );
+    m.add_async_method(
+        "RequestAsync",
+        |lua, this, args: LuaMultiValue| async move {
+            if this.is_destroyed() {
+                return Err(LuaError::RuntimeError(
+                    "Instance has been destroyed".to_string(),
+                ));
+            }
+            if !this.is_a(HTTP_SERVICE_CLASS) {
+                return Err(LuaError::RuntimeError(format!(
+                    "RequestAsync is not a valid member of {}",
+                    instance_error_display(&this)
+                )));
+            }
+            http_request_async(lua, *this, args).await
+        },
+    );
     add_class_restricted_method(m, HTTP_SERVICE_CLASS, "JSONEncode", http_json_encode);
     add_class_restricted_method(m, HTTP_SERVICE_CLASS, "JSONDecode", http_json_decode);
     add_class_restricted_method(m, HTTP_SERVICE_CLASS, "JSONEncodeAsync", http_json_encode);
@@ -1626,6 +1660,28 @@ fn call_custom_method(
     all.extend(args);
     method
         .call::<LuaValue>(LuaMultiValue::from_vec(all))
+        .map(Some)
+}
+
+/*
+    Async variant for methods whose custom override may yield (network calls).
+    `call` can not resume a yield across the Rust boundary, `call_async` can.
+*/
+async fn call_custom_method_async(
+    lua: &Lua,
+    this: &Instance,
+    name: &str,
+    args: Vec<LuaValue>,
+) -> LuaResult<Option<LuaValue>> {
+    let Some(method) = InstanceRegistry::find_method(lua, this, name) else {
+        return Ok(None);
+    };
+    let mut all = Vec::with_capacity(args.len() + 1);
+    all.push(instance_to_lua(lua, *this)?);
+    all.extend(args);
+    method
+        .call_async::<LuaValue>(LuaMultiValue::from_vec(all))
+        .await
         .map(Some)
 }
 
@@ -1658,7 +1714,7 @@ fn http_url_arg(values: &[LuaValue], index: usize, member: &str) -> LuaResult<St
     }
 }
 
-fn http_send(
+async fn http_send(
     lua: &Lua,
     method: &str,
     url: &str,
@@ -1676,7 +1732,8 @@ fn http_send(
     if let Some(headers) = headers {
         options.set("headers", headers)?;
     }
-    request.call(options)
+    // @sol/net's request is async; awaiting it here lets it yield normally.
+    request.call_async(options).await
 }
 
 fn http_get_enabled(lua: &Lua, this: &Instance, (): ()) -> LuaResult<bool> {
@@ -1687,20 +1744,20 @@ fn http_set_enabled(lua: &Lua, this: &Instance, enabled: bool) -> LuaResult<()> 
     humanoid::generic_property_set(lua, this, "HttpEnabled", enabled.into_lua(lua)?)
 }
 
-fn http_get_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
+async fn http_get_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
     let values = args.into_vec();
-    if let Some(result) = call_custom_method(lua, this, "GetAsync", values.clone())? {
+    if let Some(result) = call_custom_method_async(lua, this, "GetAsync", values.clone()).await? {
         return Ok(result);
     }
     let url = http_url_arg(&values, 1, "GetAsync")?;
     http_require_enabled(lua, this)?;
-    let response = http_send(lua, "GET", &url, None, None)?;
+    let response = http_send(lua, "GET", &url, None, None).await?;
     response.get("body")
 }
 
-fn http_post_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
+async fn http_post_async(lua: Lua, this: Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
     let values = args.into_vec();
-    if let Some(result) = call_custom_method(lua, this, "PostAsync", values.clone())? {
+    if let Some(result) = call_custom_method_async(&lua, &this, "PostAsync", values.clone()).await? {
         return Ok(result);
     }
     let url = http_url_arg(&values, 1, "PostAsync")?;
@@ -1714,14 +1771,16 @@ fn http_post_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult
         LuaValue::Table(table) => Some(table),
         other => return Err(argument_error(5, "PostAsync", "table", &other)),
     };
-    http_require_enabled(lua, this)?;
-    let response = http_send(lua, "POST", &url, Some(&data), headers)?;
+    http_require_enabled(&lua, &this)?;
+    let response = http_send(&lua, "POST", &url, Some(&data), headers).await?;
     response.get("body")
 }
 
-fn http_request_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
+async fn http_request_async(lua: Lua, this: Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
     let values = args.into_vec();
-    if let Some(result) = call_custom_method(lua, this, "RequestAsync", values.clone())? {
+    if let Some(result) =
+        call_custom_method_async(&lua, &this, "RequestAsync", values.clone()).await?
+    {
         return Ok(result);
     }
     let options = table_arg(&values, 1, "RequestAsync")?;
@@ -1744,8 +1803,8 @@ fn http_request_async(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaRes
         LuaValue::String(text) => Some(text.to_string_lossy()),
         other => return Err(argument_error(1, "RequestAsync", "string", &other)),
     };
-    http_require_enabled(lua, this)?;
-    let response = http_send(lua, &method, &url, body.as_deref(), headers)?;
+    http_require_enabled(&lua, &this)?;
+    let response = http_send(&lua, &method, &url, body.as_deref(), headers).await?;
     let out = lua.create_table()?;
     out.set("Success", response.get::<bool>("ok")?)?;
     out.set("StatusCode", response.get::<u16>("statusCode")?)?;
@@ -2774,7 +2833,12 @@ fn add_memory_store_sorted_map_methods<M: LuaUserDataMethods<Instance>>(m: &mut 
     these is registered exactly once and dispatches on the receiver's class.
 */
 fn add_shared_store_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
-    m.add_method("GetAsync", shared_store_get_async);
+    // GetAsync is async because HttpService's GetAsync may run Lua code that
+    // yields (a custom method doing a network request, or @sol/net itself);
+    // a synchronous Rust callback can not resume a yield.
+    m.add_async_method("GetAsync", |lua, this, args: LuaMultiValue| async move {
+        shared_store_get_async(&lua, &this, args).await
+    });
     m.add_method("SetAsync", shared_store_set_async);
     m.add_method("UpdateAsync", shared_store_update_async);
     m.add_method("RemoveAsync", shared_store_remove_async);
@@ -2788,11 +2852,11 @@ fn single_value(value: LuaValue) -> LuaMultiValue {
 fn invalid_member(this: &Instance, member: &str) -> LuaError {
     LuaError::RuntimeError(format!(
         "{member} is not a valid member of {}",
-        this.get_class_name()
+        instance_error_display(this)
     ))
 }
 
-fn shared_store_get_async(
+async fn shared_store_get_async(
     lua: &Lua,
     this: &Instance,
     args: LuaMultiValue,
@@ -2800,7 +2864,7 @@ fn shared_store_get_async(
     if this.is_a(GLOBAL_DATA_STORE_CLASS) {
         Ok(single_value(data_store_get_async(lua, this, args)?))
     } else if this.is_a(HTTP_SERVICE_CLASS) {
-        Ok(single_value(http_get_async(lua, this, args)?))
+        Ok(single_value(http_get_async(lua, this, args).await?))
     } else if this.is_a(MEMORY_STORE_HASH_MAP_CLASS) {
         Ok(single_value(memory_store_hash_map_get(lua, this, args)?))
     } else if this.is_a(MEMORY_STORE_SORTED_MAP_CLASS) {
@@ -3741,8 +3805,22 @@ fn lighting_time_of_day_set(lua: &Lua, this: &Instance, value: LuaValue) -> LuaR
     humanoid::generic_property_set(lua, this, "ClockTime", hours.into_lua(lua)?)
 }
 
+/// Numeric reflection default for a property the engine does not store on
+/// the instance until it is written (Lighting is the main consumer).
+fn reflected_number_default(this: &Instance, name: &str) -> Option<f64> {
+    match find_property_info(this.class_name, name)?.value_default? {
+        DomValue::Float32(value) => Some(f64::from(*value)),
+        DomValue::Float64(value) => Some(*value),
+        DomValue::Int32(value) => Some(f64::from(*value)),
+        DomValue::Int64(value) => Some(*value as f64),
+        _ => None,
+    }
+}
+
 fn lighting_geographic_latitude_get(_lua: &Lua, this: &Instance) -> LuaResult<f64> {
-    Ok(lighting_number_property(this, "GeographicLatitude").unwrap_or(0.0))
+    Ok(lighting_number_property(this, "GeographicLatitude")
+        .or_else(|| reflected_number_default(this, "GeographicLatitude"))
+        .unwrap_or(0.0))
 }
 
 fn lighting_geographic_latitude_set(lua: &Lua, this: &Instance, value: LuaValue) -> LuaResult<()> {
@@ -3751,8 +3829,10 @@ fn lighting_geographic_latitude_set(lua: &Lua, this: &Instance, value: LuaValue)
         LuaValue::Integer(integer) => integer as f64,
         other => return Err(argument_error(1, "GeographicLatitude", "number", &other)),
     };
-    let clamped = latitude.clamp(-90.0, 90.0);
-    humanoid::generic_property_set(lua, this, "GeographicLatitude", clamped.into_lua(lua)?)
+    // No range clamp: the creator docs set this to values beyond +-90
+    // (199 in the volcano tutorial, 323 in the indoor-lighting one), and the
+    // sun position math wraps the angle anyway.
+    humanoid::generic_property_set(lua, this, "GeographicLatitude", latitude.into_lua(lua)?)
 }
 
 fn lighting_ambient_get(_lua: &Lua, this: &Instance) -> LuaResult<LuaColor3> {
@@ -3769,7 +3849,9 @@ fn lighting_ambient_get(_lua: &Lua, this: &Instance) -> LuaResult<LuaColor3> {
 }
 
 fn lighting_brightness_get(_lua: &Lua, this: &Instance) -> LuaResult<f64> {
-    Ok(lighting_number_property(this, "Brightness").unwrap_or(LIGHTING_DEFAULT_BRIGHTNESS))
+    Ok(lighting_number_property(this, "Brightness")
+        .or_else(|| reflected_number_default(this, "Brightness"))
+        .unwrap_or(LIGHTING_DEFAULT_BRIGHTNESS))
 }
 
 fn lighting_fog_end_get(_lua: &Lua, this: &Instance) -> LuaResult<f64> {

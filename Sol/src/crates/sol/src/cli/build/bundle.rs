@@ -380,15 +380,10 @@ fn path_key(path: &Path) -> String {
     }
 }
 
-fn strip_shebang(source: String) -> String {
-    if !source.starts_with("#!") {
-        return source;
-    }
-    match source.find('\n') {
-        // Keep the newline so line numbers in errors stay correct
-        Some(index) => source[index..].to_string(),
-        None => String::new(),
-    }
+fn strip_shebang(mut source: String) -> String {
+    let skip = source.len() - sol_utils::script_source(source.as_bytes()).len();
+    source.drain(..skip);
+    source
 }
 
 fn lua_string_literal(value: &str) -> String {

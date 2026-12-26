@@ -6,7 +6,7 @@ use directories::UserDirs;
 
 use sol_utils::path::{LuauFilePath, LuauModulePath, get_current_dir};
 
-const LUNE_COMMENT_PREFIX: &str = "-->";
+const SOL_COMMENT_PREFIX: &str = "-->";
 
 /**
     Discovers a script file path based on a given module path *or* file path.
@@ -93,7 +93,7 @@ pub fn discover_script_path_including_sol_dirs(path: impl AsRef<Path>) -> Result
 pub fn parse_sol_description_from_file(contents: &str) -> Option<String> {
     let mut comment_lines = Vec::new();
     for line in contents.lines() {
-        if let Some(stripped) = line.strip_prefix(LUNE_COMMENT_PREFIX) {
+        if let Some(stripped) = line.strip_prefix(SOL_COMMENT_PREFIX) {
             comment_lines.push(stripped);
         } else {
             break;

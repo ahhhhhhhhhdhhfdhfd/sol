@@ -2,9 +2,6 @@
 
 set -euo pipefail
 
-stylua .sol crates scripts tests \
-	--glob "tests/**/*.luau" \
-	--glob "!tests/roblox/rbx-test-files/**" \
-	--check
+stylua .sol crates scripts --glob "**/*.luau" --check
 
 cargo fmt --check

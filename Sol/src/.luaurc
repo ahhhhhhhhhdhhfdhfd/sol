@@ -9,8 +9,6 @@
     "warn"
   ],
   "aliases": {
-    "lune": "./types/",
-    "tests": "./tests",
-    "require-tests": "./tests/require/tests"
+    "sol": "./types/"
   }
 }

@@ -7,7 +7,7 @@ local COMMA_SEPARATOR = ","
 local fs = require("@sol/fs")
 local process = require("@sol/process")
 
-local path = process.args[1] or ".sol/data/test.csv"
+local path = process.args[1] or ".sol/data/sample.csv"
 
 assert(path ~= nil and #path > 0, "No input file path was given")
 assert(not fs.isDir(path), "Input file path was a dir, not a file")

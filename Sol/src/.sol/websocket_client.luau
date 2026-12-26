@@ -41,4 +41,4 @@ print("Closing web socket...")
 socket:close()
 
 task.cancel(forceExit)
-print("Done! 🌙")
+print("Done! ☀️")

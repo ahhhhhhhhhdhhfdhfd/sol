@@ -10,7 +10,10 @@ use mlua::prelude::*;
 use glam::{EulerRot, Mat3, Mat4, Vec3};
 use rbx_dom_weak::{
     Instance as DomInstance,
-    types::{Ref as DomRef, Variant as DomValue, VariantType as DomType, Vector3 as DomVector3},
+    types::{
+        Color3 as DomColor3, Ref as DomRef, Variant as DomValue, VariantType as DomType,
+        Vector3 as DomVector3,
+    },
 };
 use rbx_reflection::{PropertyTag, Scriptability};
 
@@ -18,27 +21,35 @@ use crate::{
     datatypes::{
         attributes::{ensure_valid_attribute_name, ensure_valid_attribute_value},
         conversion::{DomValueToLua, LuaToDomValue},
-        extension::DomValueExt,
+        extension::{DomValueExt, zero_variant},
         types::{
-            BrickColor, CFrame, Color3, EnumItem, UDim2, Vector2, Vector3, enum_item_to_lua,
+            BrickColor, CFrame, Color3, Enum, EnumItem, PhysicalProperties, UDim2, Vector2,
+            Vector3, enum_item_to_lua, enum_value_to_lua,
         },
         userdata_impl_eq, userdata_impl_to_string,
     },
     shared::{
         classes::add_class_restricted_method,
-        instance::{class_is_a, class_is_a_service, class_name_chain, find_property_info},
+        instance::{
+            PropertyInfo, class_is_a, class_is_a_service, class_name_chain,
+            find_property_info, resolve_property_alias,
+        },
     },
 };
 
 use super::{
-    Instance, collection_service, data_model, instance_to_lua, instances_to_lua, migration,
-    opt_instance_to_lua, registry::InstanceRegistry, rekey_cache_after_transfer, signals,
+    Instance, collection_service, data_model, instance_error_display, instance_to_lua,
+    instances_to_lua, migration, opt_instance_to_lua, registry::InstanceRegistry,
+    rekey_cache_after_transfer, signals,
 };
 
 #[allow(clippy::too_many_lines)]
 pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
     m.add_meta_method(LuaMetaMethod::ToString, |lua, this, ()| {
-        ensure_not_destroyed(this)?;
+        // A destroyed instance is still an object with its name, not an error.
+        if this.is_destroyed() {
+            return Ok(destroyed_name(lua, *this));
+        }
         userdata_impl_to_string(lua, this, ())
     });
     m.add_meta_method(LuaMetaMethod::Eq, userdata_impl_eq);
@@ -77,11 +88,19 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
     m.add_method("children", get_children_method);
     m.add_method("getChildren", get_children_method);
     m.add_method("GetDescendants", |lua, this, ()| {
-        ensure_not_destroyed(this)?;
+        // A destroyed instance has no children left, so it has no descendants.
+        if this.is_destroyed() {
+            return instances_to_lua(lua, Vec::new());
+        }
         instances_to_lua(lua, this.get_descendants_preorder())
     });
     m.add_method("QueryDescendants", |lua, this, selector: String| {
-        ensure_not_destroyed(this)?;
+        // The selector is still validated, but a destroyed instance has no
+        // descendants for it to match.
+        if this.is_destroyed() {
+            super::query::validate_selector(&selector).map_err(LuaError::runtime)?;
+            return instances_to_lua(lua, Vec::new());
+        }
         let matches =
             super::query::query_descendants(*this, &selector).map_err(LuaError::runtime)?;
         instances_to_lua(lua, matches)
@@ -111,7 +130,7 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
     m.add_method("FindFirstChildWhichIsA", find_first_child_which_is_a);
     m.add_method("IsA", is_a_method);
     m.add_method("Remove", remove_method);
-    m.add_method("WaitForChild", wait_for_child);
+    m.add_async_function("WaitForChild", wait_for_child);
     m.add_method("FindFirstDescendant", find_first_descendant);
     m.add_method(
         "IsAncestorOf",
@@ -132,46 +151,49 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
     );
     m.add_method("IsDescendantOf", is_descendant_of_method);
     m.add_method("isDescendantOf", is_descendant_of_method);
-    m.add_method("GetAttribute", |lua, this, name: String| {
-        ensure_not_destroyed(this)?;
-        match this.get_attribute(name) {
-            // Instance-valued attributes must keep canonical identity, which
-            // the generic dom conversion cannot provide (it resolves to nil).
-            Some(DomValue::Ref(referent)) => {
-                opt_instance_to_lua(lua, Instance::new_opt(this.dom_id, referent))
-            }
-            Some(attribute) => Ok(LuaValue::dom_value_to_lua(lua, &attribute)?),
-            None => Ok(LuaValue::Nil),
+    // Attributes stay live on a destroyed instance: they are per-object data
+    // that does not depend on the dom entry, so reads and writes go to the
+    // destroy-time snapshot instead.
+    m.add_function("GetAttribute", |lua, (this, name): (LuaAnyUserData, String)| {
+        let inst = *this.borrow::<Instance>()?;
+        if inst.is_destroyed() {
+            let attribute = super::destroyed::with_state(lua, &this, |state| {
+                state.attributes.get(&name).cloned()
+            })
+            .flatten();
+            return attribute_to_lua(lua, inst, attribute);
         }
+        attribute_to_lua(lua, inst, inst.get_attribute(name))
     });
-    m.add_method("GetAttributes", |lua, this, ()| {
-        ensure_not_destroyed(this)?;
-        let attributes = this.get_attributes();
+    m.add_function("GetAttributes", |lua, this: LuaAnyUserData| {
+        let inst = *this.borrow::<Instance>()?;
+        let attributes = if inst.is_destroyed() {
+            super::destroyed::with_state(lua, &this, |state| state.attributes.clone())
+                .unwrap_or_default()
+        } else {
+            inst.get_attributes()
+        };
         let tab = lua.create_table_with_capacity(0, attributes.len())?;
         for (key, value) in attributes {
-            match value {
-                DomValue::Ref(referent) => {
-                    tab.set(key, opt_instance_to_lua(lua, Instance::new_opt(this.dom_id, referent))?)?;
-                }
-                _ => {
-                    tab.set(key, LuaValue::dom_value_to_lua(lua, &value)?)?;
-                }
-            }
+            tab.set(key, attribute_to_lua(lua, inst, Some(value))?)?;
         }
         Ok(tab)
     });
-    m.add_method(
+    m.add_function(
         "SetAttribute",
-        |lua, this, (attribute_name, lua_value): (String, LuaValue)| {
-            ensure_not_destroyed(this)?;
+        |lua, (this, attribute_name, lua_value): (LuaAnyUserData, String, LuaValue)| {
+            let inst = *this.borrow::<Instance>()?;
+            if inst.is_destroyed() {
+                return set_destroyed_attribute(lua, inst, &this, attribute_name, lua_value);
+            }
             ensure_valid_attribute_name(&attribute_name)?;
             if lua_value.is_nil() || lua_value.is_null() {
-                if this.get_attribute(&attribute_name).is_some() {
-                    this.remove_attribute(&attribute_name);
-                    signals::fire(lua, *this, &format!("attr:{attribute_name}"), &[]);
+                if inst.get_attribute(&attribute_name).is_some() {
+                    inst.remove_attribute(&attribute_name);
+                    signals::fire(lua, inst, &format!("attr:{attribute_name}"), &[]);
                     signals::fire(
                         lua,
-                        *this,
+                        inst,
                         "event:AttributeChanged",
                         &[string_value(lua, &attribute_name)],
                     );
@@ -193,14 +215,14 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
                             DomValue::Int64(value) => DomValue::Float64(*value as f64),
                             value => value.clone(),
                         };
-                        if this.get_attribute(&attribute_name) == Some(normalized) {
+                        if inst.get_attribute(&attribute_name) == Some(normalized) {
                             return Ok(());
                         }
-                        this.set_attribute(&attribute_name, dom_value);
-                        signals::fire(lua, *this, &format!("attr:{attribute_name}"), &[]);
+                        inst.set_attribute(&attribute_name, dom_value);
+                        signals::fire(lua, inst, &format!("attr:{attribute_name}"), &[]);
                         signals::fire(
                             lua,
-                            *this,
+                            inst,
                             "event:AttributeChanged",
                             &[string_value(lua, &attribute_name)],
                         );
@@ -211,26 +233,31 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
             }
         },
     );
-    m.add_method("GetTags", |_, this, ()| {
-        ensure_not_destroyed(this)?;
+    // Tags stay on a destroyed instance through its snapshot, so all four
+    // operations keep working after Destroy like they do in the engine.
+    m.add_method("GetTags", |lua, this, ()| {
+        if this.is_destroyed() {
+            return Ok(collection_service::destroyed_get_tags(lua, this));
+        }
         Ok(this.get_tags())
     });
-    m.add_method("HasTag", |_, this, tag: String| {
-        ensure_not_destroyed(this)?;
+    m.add_method("HasTag", |lua, this, tag: String| {
+        if this.is_destroyed() {
+            return Ok(collection_service::destroyed_has_tag(lua, this, &tag));
+        }
         Ok(this.has_tag(tag))
     });
     m.add_method("AddTag", |lua, this, tag: String| {
-        ensure_not_destroyed(this)?;
         collection_service::add_tagged(lua, this, &tag);
         Ok(())
     });
     m.add_method("RemoveTag", |lua, this, tag: String| {
-        ensure_not_destroyed(this)?;
         collection_service::remove_tagged(lua, this, &tag);
         Ok(())
     });
+    // Signals only need the instance identity, not its dom entry, so these
+    // keep working after Destroy like they do in the engine.
     m.add_method("GetPropertyChangedSignal", |lua, this, args: LuaMultiValue| {
-        ensure_not_destroyed(this)?;
         let values = args.into_vec();
         let prop_name = cast_string_arg(&multi_arg(&values, 0))?;
         if prop_name != "Name"
@@ -245,7 +272,6 @@ pub fn add_methods<M: LuaUserDataMethods<Instance>>(m: &mut M) {
         signals::get_signal(lua, *this, &format!("prop:{prop_name}"), &prop_name)
     });
     m.add_method("GetAttributeChangedSignal", |lua, this, args: LuaMultiValue| {
-        ensure_not_destroyed(this)?;
         let values = args.into_vec();
         let attribute_name = cast_string_arg(&multi_arg(&values, 0))?;
         signals::get_signal(
@@ -309,13 +335,29 @@ fn instance_cache_key(inst: &Instance) -> String {
 /// name: the engine names it "Game" (`game.Name`, `game:GetFullName()`), while
 /// a dom built by `Instance.new("DataModel")` carries "DataModel" until it is
 /// renamed. Only that exact default is translated - an explicit rename wins.
-fn effective_instance_name(inst: &Instance) -> String {
+pub(crate) fn effective_instance_name(inst: &Instance) -> String {
     let name = inst.get_name();
     if inst.get_class_name() == data_model::CLASS_NAME && name == data_model::CLASS_NAME {
         "Game".to_string()
     } else {
         name
     }
+}
+
+/// [`effective_instance_name`] for a live instance, answering liveness and the
+/// name from one dom read; `None` once the instance has been destroyed.
+fn live_effective_name(inst: &Instance) -> Option<String> {
+    super::dom_registry::with(inst.dom_id, |dom| {
+        let name = dom.get_by_ref(inst.dom_ref)?.name.clone();
+        Some(if inst.class_name.as_str() == data_model::CLASS_NAME
+            && name == data_model::CLASS_NAME
+        {
+            "Game".to_string()
+        } else {
+            name
+        })
+    })
+    .flatten()
 }
 
 fn destroyed_name_cache(lua: &Lua) -> Option<LuaTable> {
@@ -338,6 +380,13 @@ fn destroyed_name(lua: &Lua, inst: Instance) -> String {
     destroyed_name_cache(lua)
         .and_then(|cache| cache.get::<String>(instance_cache_key(&inst)).ok())
         .unwrap_or_else(|| inst.get_class_name().to_string())
+}
+
+/// `ClassName "Name"` for a destroyed instance, the same shape as
+/// [`instance_error_display`]. The name comes from the destroy-time snapshot
+/// because the dom entry (and so `Instance::get_name`) is gone.
+pub(crate) fn destroyed_error_display(lua: &Lua, inst: &Instance) -> String {
+    format!("{} \"{}\"", inst.get_class_name(), destroyed_name(lua, *inst))
 }
 
 fn set_destroyed_name(lua: &Lua, inst: Instance, value: LuaValue) -> LuaResult<()> {
@@ -370,57 +419,69 @@ fn dom_value_eq(current: Option<&DomValue>, new: &DomValue) -> bool {
     }
 }
 
-/// Whether `value` equals the effective current value of a property: the
-/// stored one, or the reflection default - fetched lazily and compared by
-/// reference, so a read never clones the default.
-fn effective_value_eq(
-    inst: &Instance,
-    name: &str,
-    value: &DomValue,
-    default: impl FnOnce() -> Option<&'static DomValue>,
-) -> bool {
-    match inst.get_property(name) {
-        Some(current) => &current == value,
-        None => match default() {
-            Some(default) => default == value,
-            // An unset Ref property reads as nil; the setter stores nil as
-            // Ref::none() - both mean "no value".
-            None => matches!(value, DomValue::Ref(referent) if referent.is_none()),
-        },
-    }
-}
-
 fn store_property(lua: &Lua, inst: Instance, name: &str, value: DomValue) -> LuaResult<()> {
-    if effective_value_eq(&inst, name, &value, || {
+    let changed = replace_property_if_changed(&inst, name, value, || {
         find_property_info(inst.class_name, name).and_then(|info| info.value_default)
-    }) {
+    });
+    if !changed {
         return Ok(());
     }
-    inst.set_property(name, value);
     signals::fire_property_changed(lua, inst, name);
     Ok(())
 }
 
+/// Compares `value` against the effective current value of a property (the
+/// stored value, or `default` fetched lazily) and stores it when different -
+/// comparison and write under one registry lock. Returns whether it changed.
+fn replace_property_if_changed(
+    inst: &Instance,
+    name: &str,
+    value: DomValue,
+    default: impl FnOnce() -> Option<&'static DomValue>,
+) -> bool {
+    let mut changed = false;
+    super::dom_registry::edit_properties(inst, |properties| {
+        let key = rbx_dom_weak::ustr(name);
+        let same = match properties.get(&key) {
+            Some(current) => *current == value,
+            // Unset: compare against the reflection default, and treat an
+            // unset Ref as equal to nil.
+            None => match default() {
+                Some(default) => *default == value,
+                None => matches!(&value, DomValue::Ref(referent) if referent.is_none()),
+            },
+        };
+        if !same {
+            properties.insert(key, value);
+            changed = true;
+        }
+    });
+    changed
+}
+
 fn fire_property_changed(lua: &Lua, inst: Instance, prop_name: &str, new_value: Option<&DomValue>) {
-    signals::fire_property_signal(lua, inst, prop_name);
+    // One lookup finds both the property signal and Changed; the argument
+    // below is only built when someone actually listens to Changed.
     // ValueBase overrides Changed to carry the new value (the dump declares a
     // per-class Changed signature); every other property carries its name.
-    let argument = if prop_name == "Value" && class_is_a(inst.class_name, "ValueBase").unwrap_or(false)
-    {
-        match new_value {
-            Some(DomValue::Ref(referent)) if referent.is_some() => {
-                opt_instance_to_lua(lua, Instance::new_opt(inst.dom_id, *referent))
-                    .unwrap_or(LuaValue::Nil)
+    signals::fire_property_changed_with(lua, &inst, prop_name, || {
+        if prop_name == "Value"
+            && class_is_a(inst.class_name, "ValueBase").unwrap_or(false)
+        {
+            match new_value {
+                Some(DomValue::Ref(referent)) if referent.is_some() => {
+                    opt_instance_to_lua(lua, Instance::new_opt(inst.dom_id, *referent))
+                        .unwrap_or(LuaValue::Nil)
+                }
+                Some(value) => LuaValue::dom_value_to_lua(lua, value).unwrap_or(LuaValue::Nil),
+                None => LuaValue::Nil,
             }
-            Some(value) => LuaValue::dom_value_to_lua(lua, value).unwrap_or(LuaValue::Nil),
-            None => LuaValue::Nil,
+        } else if let Ok(name) = lua.create_string(prop_name) {
+            LuaValue::String(name)
+        } else {
+            LuaValue::Nil
         }
-    } else if let Ok(name) = lua.create_string(prop_name) {
-        LuaValue::String(name)
-    } else {
-        LuaValue::Nil
-    };
-    signals::fire(lua, inst, "event:Changed", &[argument]);
+    });
 }
 
 fn lua_cframe(lua: &Lua, value: CFrame) -> LuaResult<LuaValue> {
@@ -505,8 +566,7 @@ fn extend_corners(min: &mut Vec3, max: &mut Vec3, cframe: &Mat4, half: Vec3) {
 }
 
 // World AABB of one BasePart as (center, size).
-fn part_bounds(inst: &Instance) -> (Vec3, Vec3) {
-    let mut min = Vec3::splat(f32::INFINITY);
+fn part_bounds(inst: &Instance) -> (Vec3, Vec3) {    let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     extend_corners(
         &mut min,
@@ -519,6 +579,20 @@ fn part_bounds(inst: &Instance) -> (Vec3, Vec3) {
     } else {
         (Vec3::ZERO, Vec3::ZERO)
     }
+}
+
+// Material-derived physical properties of a part, backing Mass,
+// SpecificGravity, Friction and Elasticity when no value is stored.
+fn part_material_physical_properties(inst: &Instance) -> Option<PhysicalProperties> {
+    let info = find_property_info(inst.class_name, "Material")?;
+    let enum_name = info.enum_name?;
+    // A fresh part stores no Material: the database default is the effective one.
+    let value = match dom_prop(inst, "Material") {
+        Some(DomValue::Enum(value)) => value.to_u32(),
+        _ => info.enum_default?,
+    };
+    let item = EnumItem::from_enum_name_and_value(&enum_name, value)?;
+    PhysicalProperties::from_material(&item)
 }
 
 // Bounds of every descendant BasePart, in the PrimaryPart's frame when one is
@@ -680,7 +754,7 @@ fn class_property_get(lua: &Lua, inst: &Instance, prop_name: &str) -> Option<Lua
         "Position" | "Orientation" | "Rotation" | "ExtentsSize" | "ExtentsCFrame"
         | "AssemblyLinearVelocity" | "Velocity" | "AssemblyAngularVelocity" | "RotVelocity"
         | "CenterOfMass" | "AssemblyCenterOfMass" | "AssemblyRootPart" | "brickColor"
-        | "LocalTransparencyModifier" => {
+        | "LocalTransparencyModifier" | "Mass" | "SpecificGravity" | "Friction" | "Elasticity" => {
             if !class_is_a(inst.class_name, "BasePart").unwrap_or(false) {
                 return None;
             }
@@ -735,16 +809,28 @@ fn class_property_get(lua: &Lua, inst: &Instance, prop_name: &str) -> Option<Lua
             let position = part_cframe(inst).0.w_axis.truncate();
             Some(lua_vector3(lua, Vector3(position)))
         }
+        "Mass" | "SpecificGravity" | "Friction" | "Elasticity" => {
+            // Stored values win; otherwise these reflect the part's material.
+            if dom_prop(inst, prop_name).is_some() {
+                return None;
+            }
+            let props = part_material_physical_properties(inst)?;
+            Some(Ok(match prop_name {
+                "Mass" => {
+                    let (_, size) = part_bounds(inst);
+                    LuaValue::Number(f64::from(
+                        size.x * size.y * size.z * props.density,
+                    ))
+                }
+                "SpecificGravity" => LuaValue::Number(f64::from(props.density)),
+                "Friction" => LuaValue::Number(f64::from(props.friction)),
+                _ => LuaValue::Number(f64::from(props.elasticity)),
+            }))
+        }
         "AssemblyRootPart" => Some(instance_to_lua(lua, *inst)),
         "brickColor" => {
-            // Deprecated alias: both names read the BrickColor storage. An
-            // unstored value falls back to the same resolution as the
-            // capital-named property, which is a migration onto Color.
-            let value = dom_prop(inst, "BrickColor").or_else(|| {
-                let info = find_property_info(inst.class_name, "BrickColor")?;
-                migration::get(inst, &info).or_else(|| info.value_default.cloned())
-            });
-            Some(match value {
+            // Deprecated alias: both names read the BrickColor storage.
+            Some(match dom_prop(inst, "BrickColor") {
                 Some(value) => LuaValue::dom_value_to_lua(lua, &value).map_err(LuaError::from),
                 None => Ok(LuaValue::Nil),
             })
@@ -1046,7 +1132,10 @@ fn dom_type_expected_name(ty: DomType) -> &'static str {
         DomType::Float32 => "float",
         DomType::Float64 => "double",
         DomType::String => "string",
-        DomType::CFrame => "CoordinateFrame",
+        // The API dump calls both CFrame shapes CoordinateFrame, and both
+        // Color3 shapes Color3 - the dom variant names are internal.
+        DomType::CFrame | DomType::OptionalCFrame => "CoordinateFrame",
+        DomType::Color3uint8 => "Color3",
         DomType::Ref => "Instance",
         other => other.variant_name().unwrap_or("Variant"),
     }
@@ -1149,7 +1238,14 @@ fn cast_property_value(
             LuaValue::String(s) => Ok(DomValue::String(s.to_string_lossy().to_owned())),
             LuaValue::Number(n) => Ok(DomValue::String(format_luau_number(*n))),
             LuaValue::Integer(i) => Ok(DomValue::String(i.to_string())),
-            other => Err(assign_expected(prop_name, "string", other)),
+            // String properties cast like the engine's C bindings: numbers are
+            // formatted (above), everything else reports the cast error rather
+            // than a generic assignment error. `Name` and ValueBase.Value have
+            // their own handlers with the assignment wording.
+            other => Err(LuaError::RuntimeError(format!(
+                "Unable to cast {} to string",
+                cast_type_name(other)
+            ))),
         },
         DomType::Int32 => cast_i64(value, "int").map(|n| DomValue::Int32(n as i32)),
         DomType::Int64 => cast_i64(value, "int64").map(DomValue::Int64),
@@ -1247,7 +1343,8 @@ fn set_value_base_value(lua: &Lua, inst: &Instance, value: &LuaValue) -> LuaResu
     } else {
         let Some(info) = find_property_info(inst.class_name, "Value") else {
             return Err(LuaError::RuntimeError(format!(
-                "Value is not a valid member of {inst}"
+                "Value is not a valid member of {}",
+                instance_error_display(inst)
             )));
         };
         let Some(dom_type) = info.value_type else {
@@ -1466,12 +1563,15 @@ pub(crate) fn lua_type_name(value: &LuaValue) -> &'static str {
     only the expected type, a lone nil gets the missing-argument error, and
     any other value gets the full `string expected, got <type>`.
 */
-fn strict_name_arg(values: &[LuaValue], method: &str) -> LuaResult<String> {
-    let value = multi_arg(values, 0);
-    if let LuaValue::String(name) = &value {
-        return Ok(name.to_string_lossy());
+fn strict_name_arg(
+    value: &LuaValue,
+    second: &LuaValue,
+    method: &str,
+) -> LuaResult<LuaBorrowedBytes> {
+    if let LuaValue::String(name) = value {
+        return Ok(name.as_bytes());
     }
-    if values.get(1).is_some_and(|second| !second.is_nil()) {
+    if !second.is_nil() {
         return Err(LuaError::RuntimeError(format!(
             "bad argument #1 to '{method}' (string expected)"
         )));
@@ -1483,7 +1583,7 @@ fn strict_name_arg(values: &[LuaValue], method: &str) -> LuaResult<String> {
     }
     Err(LuaError::RuntimeError(format!(
         "bad argument #1 to '{method}' (string expected, got {})",
-        lua_type_name(&value)
+        lua_type_name(value)
     )))
 }
 
@@ -1492,11 +1592,11 @@ fn strict_name_arg(values: &[LuaValue], method: &str) -> LuaResult<String> {
 
     Unlike `FindFirstChildWhichIsA`, the engine does not coerce numbers here.
 */
-fn strict_bool_flag(values: &[LuaValue], method: &str) -> LuaResult<bool> {
-    match values.get(1) {
-        None | Some(LuaValue::Nil) => Ok(false),
-        Some(LuaValue::Boolean(value)) => Ok(*value),
-        Some(other) => Err(LuaError::RuntimeError(format!(
+fn strict_bool_flag(value: &LuaValue, method: &str) -> LuaResult<bool> {
+    match value {
+        LuaValue::Nil => Ok(false),
+        LuaValue::Boolean(value) => Ok(*value),
+        other => Err(LuaError::RuntimeError(format!(
             "bad argument #2 to '{method}' (boolean expected, got {})",
             lua_type_name(other)
         ))),
@@ -1763,6 +1863,12 @@ fn destroy_instance_lua(lua: &Lua, inst: Instance) {
         remember_destroyed_name_value(lua, *node, name.clone());
     }
 
+    // Same idea for properties and attributes: the engine keeps them on the
+    // object after Destroy, so snapshot them before the dom entries go away.
+    for node in &subtree {
+        super::destroyed::capture(lua, *node);
+    }
+
     let mut inst = inst;
     inst.destroy();
 
@@ -1856,7 +1962,11 @@ fn clear_children_function(
 }
 
 fn get_children_method(lua: &Lua, this: &Instance, (): ()) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
+    // Destroy clears every child (and locks Parent), so a destroyed instance
+    // returns an empty list instead of raising.
+    if this.is_destroyed() {
+        return instances_to_lua(lua, Vec::new());
+    }
     instances_to_lua(lua, this.get_children())
 }
 
@@ -1874,7 +1984,7 @@ fn find_child_recursive(
     // The whole walk runs under one dom lock, reading children straight from
     // the borrowed dom instead of locking and collecting a Vec per node.
     // Predicates see `DomInstance`s and must not re-enter the dom.
-    this.with_dom(|dom| {
+    super::dom_registry::with(this.dom_id, |dom| {
         let root = dom.get_by_ref(this.dom_ref)?;
         root.children()
             .iter()
@@ -1885,6 +1995,7 @@ fn find_child_recursive(
                 })
             })
     })
+    .flatten()
 }
 
 /// Tests one node's direct children, returning the first match.
@@ -1947,23 +2058,20 @@ fn find_which_is_a_in(
         .find_map(|child_ref| find_which_is_a_in(dom, dom_id, *child_ref, class_name))
 }
 
-fn find_first_child(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
-    let values = args.into_vec();
+fn find_first_child(
+    lua: &Lua,
+    this: &Instance,
+    (name, flag): (LuaValue, LuaValue),
+) -> LuaResult<LuaValue> {
     // The engine validates the name before the recursive flag.
-    let name = strict_name_arg(&values, "FindFirstChild")?;
-    let recursive = strict_bool_flag(&values, "FindFirstChild")?;
-    if recursive {
-        opt_instance_to_lua(
-            lua,
-            find_child_recursive(this, &|child: &DomInstance| child.name == name),
-        )
+    let bytes = strict_name_arg(&name, &flag, "FindFirstChild")?;
+    let name = String::from_utf8_lossy(&bytes);
+    let child = if strict_bool_flag(&flag, "FindFirstChild")? {
+        find_child_recursive(this, &|child| child.name == name.as_ref())
     } else {
-        opt_instance_to_lua(
-            lua,
-            this.find_child(|child: &DomInstance| child.name == name),
-        )
-    }
+        super::dom_registry::find_named_child(*this, &name)
+    };
+    opt_instance_to_lua(lua, child)
 }
 
 fn find_first_child_of_class(
@@ -1971,7 +2079,6 @@ fn find_first_child_of_class(
     this: &Instance,
     args: LuaMultiValue,
 ) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
     let values = args.into_vec();
     // FindFirstChildOfClass takes no recursive flag in Roblox; any extra
     // arguments are ignored.
@@ -1988,6 +2095,9 @@ fn find_first_child_of_class(
             ));
         }
     };
+    if this.is_destroyed() {
+        return Ok(LuaValue::Nil);
+    }
     opt_instance_to_lua(
         lua,
         this.find_child(|child: &DomInstance| child.class == class_name),
@@ -1999,7 +2109,6 @@ fn find_first_child_which_is_a(
     this: &Instance,
     args: LuaMultiValue,
 ) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
     let values = args.into_vec();
     // The engine converts the recursive flag before it looks at the class name.
     let recursive = match values.get(1) {
@@ -2014,6 +2123,9 @@ fn find_first_child_which_is_a(
         }
         value => class_value_name(lua, &value)?,
     };
+    if this.is_destroyed() {
+        return Ok(LuaValue::Nil);
+    }
     if recursive {
         opt_instance_to_lua(lua, find_child_which_is_a_recursive(this, &class_name))
     } else {
@@ -2044,9 +2156,12 @@ fn class_value_name(lua: &Lua, value: &LuaValue) -> LuaResult<String> {
 }
 
 fn find_first_ancestor(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
     let values = args.into_vec();
     let name = lenient_name_arg(lua, &values, "FindFirstAncestor")?;
+    // Destroy detaches the instance, so it no longer has any ancestors.
+    if this.is_destroyed() {
+        return Ok(LuaValue::Nil);
+    }
     opt_instance_to_lua(lua, this.find_ancestor(|child| child.name == name))
 }
 
@@ -2055,9 +2170,11 @@ fn find_first_ancestor_of_class(
     this: &Instance,
     args: LuaMultiValue,
 ) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
     let values = args.into_vec();
     let class_name = lenient_name_arg(lua, &values, "FindFirstAncestorOfClass")?;
+    if this.is_destroyed() {
+        return Ok(LuaValue::Nil);
+    }
     opt_instance_to_lua(lua, this.find_ancestor(|child| child.class == class_name))
 }
 
@@ -2066,27 +2183,37 @@ fn find_first_ancestor_which_is_a(
     this: &Instance,
     args: LuaMultiValue,
 ) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
     let values = args.into_vec();
     let class_name = lenient_name_arg(lua, &values, "FindFirstAncestorWhichIsA")?;
+    if this.is_destroyed() {
+        return Ok(LuaValue::Nil);
+    }
     opt_instance_to_lua(
         lua,
         this.find_ancestor(|child| class_is_a(child.class, &class_name).unwrap_or(false)),
     )
 }
 
-fn find_first_descendant(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaValue> {
-    ensure_not_destroyed(this)?;
-    let values = args.into_vec();
-    let name = strict_name_arg(&values, "FindFirstDescendant")?;
+fn find_first_descendant(
+    lua: &Lua,
+    this: &Instance,
+    (name, second): (LuaValue, LuaValue),
+) -> LuaResult<LuaValue> {
+    let bytes = strict_name_arg(&name, &second, "FindFirstDescendant")?;
+    let name = String::from_utf8_lossy(&bytes);
     opt_instance_to_lua(
         lua,
-        find_child_recursive(this, &|child: &DomInstance| child.name == name),
+        find_child_recursive(this, &|child| child.name == name.as_ref()),
     )
 }
 
-fn wait_for_child(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<LuaMultiValue> {
-    ensure_not_destroyed(this)?;
+async fn wait_for_child(
+    lua: Lua,
+    (parent, args): (LuaAnyUserData, LuaMultiValue),
+) -> LuaResult<LuaValue> {
+    use std::time::{Duration, Instant};
+    use super::dom_registry::{ChildState, watch_child};
+
     let values = args.into_vec();
     let name = match multi_arg(&values, 0) {
         LuaValue::String(name) => name.to_string_lossy(),
@@ -2129,37 +2256,41 @@ fn wait_for_child(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<
         ));
     }
 
-    // NOTE: A Rust callback cannot yield the calling Luau thread, so this
-    // polls on a short sleep instead of parking the thread like the engine
-    // does. Script threads run on multiple OS threads in Sol, so a child
-    // parented by another thread is still observed.
-    let start = std::time::Instant::now();
-    let mut warned = false;
+    let start = Instant::now();
+    let mut deadline = Duration::try_from_secs_f64(timeout.unwrap_or(5.0))
+        .ok()
+        .and_then(|duration| start.checked_add(duration));
     loop {
-        if this.is_destroyed() {
-            return Ok(LuaMultiValue::from_vec(vec![LuaValue::Nil]));
-        }
-        if let Some(child) = this.find_child(|candidate| candidate.name == name) {
-            return Ok(LuaMultiValue::from_vec(vec![instance_value(lua, child)]));
-        }
-        let elapsed = start.elapsed().as_secs_f64();
-        // The engine warns once after five seconds without a timeout, then
-        // keeps waiting.
-        if timeout.is_none() && !warned && elapsed >= 5.0 {
-            warned = true;
+        // The userdata can be re-keyed if the parent moves between documents.
+        let this = *parent.borrow::<Instance>()?;
+        let changed = match watch_child(this, &name) {
+            ChildState::Ready(child) => return opt_instance_to_lua(&lua, child),
+            ChildState::Waiting(listener) => listener,
+        };
+        let Some(at) = deadline else {
+            changed.await;
+            continue;
+        };
+        if Instant::now() >= at {
+            if timeout.is_some() {
+                return Ok(LuaValue::Nil);
+            }
+            deadline = None;
             if let Some(warn) = lua.globals().get::<Option<LuaFunction>>("warn")? {
-                let full_name = this.get_full_name();
+                // A destroyed parent never reaches this point (watch_child
+                // answers immediately), but keep the name lookup safe anyway.
+                let full_name = if this.is_destroyed() {
+                    destroyed_name(&lua, this)
+                } else {
+                    this.get_full_name()
+                };
                 let _ = warn.call::<()>(format!(
                     "Infinite yield possible on '{full_name}:WaitForChild(\"{name}\")'"
                 ));
             }
+            continue;
         }
-        if let Some(timeout) = timeout
-            && (timeout <= 0.0 || elapsed >= timeout)
-        {
-            return Ok(LuaMultiValue::from_vec(vec![LuaValue::Nil]));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        futures_lite::future::or(changed, async { async_io::Timer::at(at).await; }).await;
     }
 }
 
@@ -2234,6 +2365,970 @@ fn reset_property_to_default(lua: &Lua, this: &Instance, prop_name: &str) -> Lua
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Destroyed instances
+//
+// `Destroy` detaches an instance (Parent becomes nil and locked, connections
+// are dropped) but the engine keeps the object itself: stored properties,
+// derived BasePart properties and attributes stay readable and writable.
+// Sol's dom entry is gone by then, so every handler below reads and writes
+// the snapshot captured at destroy time (`super::destroyed`). None of them
+// may touch the dom.
+// ---------------------------------------------------------------------------
+
+/// Converts one attribute value to Lua, preserving canonical identity for
+/// instance-valued attributes and returning nil for an absent attribute.
+fn attribute_to_lua(lua: &Lua, inst: Instance, attribute: Option<DomValue>) -> LuaResult<LuaValue> {
+    match attribute {
+        // Instance-valued attributes must keep canonical identity, which
+        // the generic dom conversion cannot provide (it resolves to nil).
+        Some(DomValue::Ref(referent)) => opt_instance_to_lua(
+            lua,
+            super::destroyed::instance_from_ref(lua, inst.dom_id, referent),
+        ),
+        Some(attribute) => Ok(LuaValue::dom_value_to_lua(lua, &attribute)?),
+        None => Ok(LuaValue::Nil),
+    }
+}
+
+/// `SetAttribute` on a destroyed instance: updates the snapshot and fires the
+/// same attribute signals the live path fires.
+fn set_destroyed_attribute(
+    lua: &Lua,
+    inst: Instance,
+    this_ud: &LuaAnyUserData,
+    attribute_name: String,
+    lua_value: LuaValue,
+) -> LuaResult<()> {
+    ensure_valid_attribute_name(&attribute_name)?;
+    if lua_value.is_nil() || lua_value.is_null() {
+        let removed = super::destroyed::with_state(lua, this_ud, |state| {
+            state.attributes.remove(&attribute_name).is_some()
+        })
+        .unwrap_or(false);
+        if removed {
+            signals::fire(lua, inst, &format!("attr:{attribute_name}"), &[]);
+            signals::fire(
+                lua,
+                inst,
+                "event:AttributeChanged",
+                &[string_value(lua, &attribute_name)],
+            );
+        }
+        return Ok(());
+    }
+    let dom_value = lua_value.lua_to_dom_value(lua, None)?;
+    // Instance references are valid attribute values in Roblox; all other
+    // types go through the shared attribute-type validation.
+    if !matches!(dom_value, DomValue::Ref(_)) {
+        ensure_valid_attribute_value(&dom_value)?;
+    }
+    // Attributes do not support integers, only floats - normalize before the
+    // same-value check so it compares like with like.
+    let normalized = match dom_value {
+        DomValue::Int32(value) => DomValue::Float32(value as f32),
+        DomValue::Int64(value) => DomValue::Float64(value as f64),
+        value => value,
+    };
+    let changed = super::destroyed::with_state(lua, this_ud, |state| {
+        if state.attributes.get(&attribute_name) == Some(&normalized) {
+            false
+        } else {
+            state.attributes.insert(attribute_name.clone(), normalized);
+            true
+        }
+    })
+    .unwrap_or(false);
+    if changed {
+        signals::fire(lua, inst, &format!("attr:{attribute_name}"), &[]);
+        signals::fire(
+            lua,
+            inst,
+            "event:AttributeChanged",
+            &[string_value(lua, &attribute_name)],
+        );
+    }
+    Ok(())
+}
+
+fn invalid_enum_numeric(prop_name: &str, enum_name: &str, number: f64) -> LuaError {
+    LuaError::RuntimeError(format!(
+        "Unable to assign property {prop_name}. Invalid value {} for enum {enum_name}",
+        format_luau_number(number)
+    ))
+}
+
+/**
+    Resolves the value being assigned to an enum-typed property.
+
+    The engine accepts an item's exact name, an EnumItem of the property's
+    family, or the item's numeric value (the API dump's "can be assigned
+    numerically" guarantee). Numbers are truncated toward zero; a value with
+    no item in the family is rejected.
+*/
+fn enum_item_for_assignment(
+    prop_name: &str,
+    enum_name: &str,
+    value: &LuaValue,
+) -> LuaResult<EnumItem> {
+    let item = match value {
+        LuaValue::String(name) => {
+            let name = name.to_string_lossy();
+            EnumItem::from_enum_name_and_name(enum_name, &name).ok_or_else(|| {
+                LuaError::RuntimeError(format!(
+                    "Unable to assign property {prop_name}. Invalid value \"{name}\" for enum {enum_name}"
+                ))
+            })?
+        }
+        LuaValue::Number(number) => {
+            let numeric = number.trunc();
+            if numeric.is_nan() || numeric < 0.0 || numeric > f64::from(u32::MAX) {
+                return Err(invalid_enum_numeric(prop_name, enum_name, *number));
+            }
+            EnumItem::from_enum_name_and_value(enum_name, numeric as u32)
+                .ok_or_else(|| invalid_enum_numeric(prop_name, enum_name, *number))?
+        }
+        LuaValue::Integer(integer) => u32::try_from(*integer)
+            .ok()
+            .and_then(|value| EnumItem::from_enum_name_and_value(enum_name, value))
+            .ok_or_else(|| invalid_enum_numeric(prop_name, enum_name, *integer as f64))?,
+        LuaValue::UserData(ud) => match ud.borrow::<EnumItem>() {
+            Ok(item) => (*item).clone(),
+            Err(_) => return Err(assign_expected(prop_name, "EnumItem", value)),
+        },
+        other => return Err(assign_expected(prop_name, "EnumItem", other)),
+    };
+    if item.parent.desc.name != enum_name {
+        return Err(LuaError::RuntimeError(format!(
+            "EnumItem of type {enum_name} expected, got an EnumItem of type {}",
+            item.parent.desc.name
+        )));
+    }
+    Ok(item)
+}
+
+/// Converts a stored property value (dom variant) to Lua for `prop_name`.
+fn stored_property_to_lua(
+    lua: &Lua,
+    this: &Instance,
+    prop_name: &str,
+    info: &PropertyInfo,
+    prop: DomValue,
+) -> LuaResult<LuaValue> {
+    if let DomValue::Enum(enum_value) = prop {
+        let enum_name = info.enum_name.as_deref().ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "Failed to get property '{prop_name}' - encountered unknown enum",
+            ))
+        })?;
+        let value = enum_value.to_u32();
+        // Fast path: indexed families hand back the interned item directly.
+        if let Some(family) = Enum::from_name(enum_name)
+            && let Some(item) = enum_value_to_lua(lua, &family, value)?
+        {
+            return Ok(item);
+        }
+        let enum_item = EnumItem::from_enum_name_and_value(enum_name, value).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "Failed to get property '{prop_name}' - Enum.{enum_name} does not contain numeric value {value}"
+            ))
+        })?;
+        enum_item_to_lua(lua, enum_item)
+    } else if let DomValue::Ref(referent) = prop {
+        // Must use the helper instead of dom_value_to_lua to preserve stable
+        // identity; the referent itself may already be destroyed.
+        opt_instance_to_lua(
+            lua,
+            super::destroyed::instance_from_ref(lua, this.dom_id, referent),
+        )
+    } else {
+        Ok(LuaValue::dom_value_to_lua(lua, &prop)?)
+    }
+}
+
+/// Answers a property that has no stored value from the reflection database:
+/// the migration reverse-read (live instances only), then the enum default,
+/// the value default, or the type's zero value.
+fn default_property_to_lua(
+    lua: &Lua,
+    this: &Instance,
+    prop_name: &str,
+    info: &PropertyInfo,
+    allow_migration: bool,
+) -> LuaResult<LuaValue> {
+    if allow_migration && let Some(prop) = migration::get(this, info) {
+        return Ok(LuaValue::dom_value_to_lua(lua, &prop)?);
+    }
+    if let (Some(enum_name), Some(enum_value)) = (info.enum_name.as_deref(), info.enum_default) {
+        if let Some(family) = Enum::from_name(enum_name)
+            && let Some(item) = enum_value_to_lua(lua, &family, enum_value)?
+        {
+            return Ok(item);
+        }
+        let enum_item = EnumItem::from_enum_name_and_value(enum_name, enum_value).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "Failed to get property '{prop_name}' - Enum.{enum_name} does not contain numeric value {enum_value}",
+            ))
+        })?;
+        enum_item_to_lua(lua, enum_item)
+    } else if let Some(enum_name) = info.enum_name.as_deref() {
+        // The type is an enum but the database stores no default: the
+        // engine answers the enum's zero-valued item on a fresh instance.
+        let fallback = Enum::from_name(enum_name)
+            .and_then(|family| {
+                family
+                    .canonical_items()
+                    .into_iter()
+                    .map(|(_, value)| value)
+                    .min()
+            })
+            .unwrap_or(0);
+        match EnumItem::from_enum_name_and_value(enum_name, fallback) {
+            Some(item) => enum_item_to_lua(lua, item),
+            None => Err(LuaError::RuntimeError(format!(
+                "Failed to get property '{prop_name}' - Enum.{enum_name} has no items",
+            ))),
+        }
+    } else if let Some(prop_default) = info.value_default {
+        Ok(LuaValue::dom_value_to_lua(lua, prop_default)?)
+    } else if info.value_type.is_some() {
+        if info.value_type == Some(DomType::Ref) {
+            Ok(LuaValue::Nil)
+        } else if let Some(zero) = info.value_type.and_then(zero_variant) {
+            Ok(LuaValue::dom_value_to_lua(lua, &zero)?)
+        } else {
+            Err(LuaError::RuntimeError(format!(
+                "Failed to get property '{prop_name}' - missing default value",
+            )))
+        }
+    } else {
+        Err(LuaError::RuntimeError(format!(
+            "Failed to get property '{prop_name}' - malformed property info",
+        )))
+    }
+}
+
+/// Stored value of a property in a destroyed instance's snapshot.
+fn destroyed_stored(lua: &Lua, this_ud: &LuaAnyUserData, name: &str) -> Option<DomValue> {
+    super::destroyed::with_state(lua, this_ud, |state| {
+        state.properties.get(&rbx_dom_weak::ustr(name)).cloned()
+    })
+    .flatten()
+}
+
+/// Writes a property into a destroyed instance's snapshot, unconditionally.
+fn destroyed_store(lua: &Lua, this_ud: &LuaAnyUserData, name: &str, value: DomValue) {
+    super::destroyed::with_state(lua, this_ud, |state| {
+        state.properties.insert(rbx_dom_weak::ustr(name), value);
+    });
+}
+
+/// Compares `value` against the effective current value of a destroyed
+/// instance's property (its snapshot, or `default` fetched lazily) and stores
+/// it when different. Returns whether it changed.
+fn destroyed_set_stored_if_changed(
+    lua: &Lua,
+    this_ud: &LuaAnyUserData,
+    name: &str,
+    value: DomValue,
+    default: impl FnOnce() -> Option<&'static DomValue>,
+) -> bool {
+    super::destroyed::with_state(lua, this_ud, |state| {
+        let key = rbx_dom_weak::ustr(name);
+        let same = match state.properties.get(&key) {
+            Some(current) => *current == value,
+            None => match default() {
+                Some(default) => *default == value,
+                None => matches!(&value, DomValue::Ref(referent) if referent.is_none()),
+            },
+        };
+        if same {
+            false
+        } else {
+            state.properties.insert(key, value);
+            true
+        }
+    })
+    // No snapshot means the instance was never destroyed through `Destroy`;
+    // there is nothing to write and nothing to announce.
+    .unwrap_or(false)
+}
+
+fn destroyed_archivable(lua: &Lua, this_ud: &LuaAnyUserData) -> bool {
+    match destroyed_stored(lua, this_ud, "Archivable") {
+        Some(DomValue::Bool(value)) => value,
+        _ => true,
+    }
+}
+
+fn destroyed_part_cframe(lua: &Lua, this_ud: &LuaAnyUserData) -> CFrame {
+    match destroyed_stored(lua, this_ud, "CFrame") {
+        Some(DomValue::CFrame(value)) => CFrame::from(value),
+        _ => CFrame::IDENTITY,
+    }
+}
+
+fn destroyed_humanoid_number(
+    lua: &Lua,
+    this_ud: &LuaAnyUserData,
+    name: &str,
+    default: f32,
+) -> f32 {
+    match destroyed_stored(lua, this_ud, name) {
+        Some(DomValue::Float32(value)) => value,
+        Some(DomValue::Float64(value)) => value as f32,
+        Some(DomValue::Int32(value)) => value as f32,
+        Some(DomValue::Int64(value)) => value as f32,
+        _ => default,
+    }
+}
+
+/// Humanoid defaults that the reflection database does not carry (or that
+/// are easier to keep in one place). They mirror the live getters in
+/// `instance/humanoid.rs`.
+const DESTROYED_HUMANOID_HEALTH: f32 = 100.0;
+const DESTROYED_HUMANOID_MAX_HEALTH: f32 = 100.0;
+const DESTROYED_HUMANOID_WALK_SPEED: f32 = 16.0;
+const DESTROYED_HUMANOID_JUMP_POWER: f32 = 50.0;
+const DESTROYED_HUMANOID_JUMP_HEIGHT: f32 = 7.2;
+const DESTROYED_HUMANOID_HIP_HEIGHT: f32 = 0.0;
+/// Like the live setter, a destroyed Humanoid has no Workspace ancestry left
+/// for its gravity lookup, so JumpHeight/JumpPower use the engine default.
+const DESTROYED_HUMANOID_GRAVITY: f32 = 196.2;
+const DESTROYED_HUMANOID_MAX_WALK_SPEED: f32 = 500.0;
+/// HumanoidDescription colours have no reflection default; unset ones read
+/// as the engine's standard grey (Medium stone grey), like the live getter.
+const DESTROYED_DESCRIPTION_BODY_COLOR: DomColor3 = DomColor3 {
+    r: 0.639_216,
+    g: 0.635_294,
+    b: 0.647_059,
+};
+
+fn destroyed_humanoid_max_health(lua: &Lua, this_ud: &LuaAnyUserData) -> f32 {
+    destroyed_humanoid_number(lua, this_ud, "MaxHealth", DESTROYED_HUMANOID_MAX_HEALTH)
+}
+
+fn destroyed_humanoid_vector(
+    lua: &Lua,
+    this_ud: &LuaAnyUserData,
+    name: &str,
+) -> LuaResult<LuaValue> {
+    let value = match destroyed_stored(lua, this_ud, name) {
+        Some(DomValue::Vector3(value)) => value,
+        _ => DomVector3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    };
+    LuaValue::dom_value_to_lua(lua, &DomValue::Vector3(value)).map_err(LuaError::from)
+}
+
+/// Derived BasePart getters that stay meaningful once the part is destroyed
+/// (Position and orientation come from the stored CFrame, so no dom needed),
+/// plus the Humanoid state properties whose live getters do not simply read a
+/// reflected default.
+fn destroyed_class_property_get(
+    lua: &Lua,
+    this: Instance,
+    this_ud: &LuaAnyUserData,
+    prop_name: &str,
+) -> Option<LuaResult<LuaValue>> {
+    match prop_name {
+        "Position" | "Orientation" | "Rotation" | "CenterOfMass" | "AssemblyCenterOfMass"
+        | "AssemblyRootPart" => {
+            if !class_is_a(this.class_name, "BasePart").unwrap_or(false) {
+                return None;
+            }
+            return match prop_name {
+                "Position" | "CenterOfMass" | "AssemblyCenterOfMass" => Some(lua_vector3(
+                    lua,
+                    Vector3(destroyed_part_cframe(lua, this_ud).0.w_axis.truncate()),
+                )),
+                "Orientation" | "Rotation" => {
+                    let (rx, ry, rz) =
+                        euler_xyz_from_mat3(rotation_of(&destroyed_part_cframe(lua, this_ud)));
+                    Some(lua_vector3(
+                        lua,
+                        Vector3(Vec3::new(rx.to_degrees(), ry.to_degrees(), rz.to_degrees())),
+                    ))
+                }
+                "AssemblyRootPart" => Some(instance_to_lua(lua, this)),
+                _ => None,
+            };
+        }
+        "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower" | "JumpHeight" | "HipHeight"
+        | "MoveDirection" | "WalkToPoint" | "RootPart" => {
+            if !class_is_a(this.class_name, "Humanoid").unwrap_or(false) {
+                return None;
+            }
+        }
+        "Animator" => {
+            if !class_is_a(this.class_name, "Humanoid").unwrap_or(false)
+                && !class_is_a(this.class_name, "AnimationController").unwrap_or(false)
+            {
+                return None;
+            }
+        }
+        "HeadColor" | "TorsoColor" | "LeftArmColor" | "RightArmColor" | "LeftLegColor"
+        | "RightLegColor" => {
+            if !class_is_a(this.class_name, "HumanoidDescription").unwrap_or(false) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    // Humanoid fields. `Health` has no database default at all, so it must be
+    // answered from the live constants rather than the zero variant.
+    Some(match prop_name {
+        "Health" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_number(
+            lua,
+            this_ud,
+            "Health",
+            DESTROYED_HUMANOID_HEALTH,
+        )))),
+        "MaxHealth" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_max_health(
+            lua, this_ud,
+        )))),
+        "WalkSpeed" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_number(
+            lua,
+            this_ud,
+            "WalkSpeed",
+            DESTROYED_HUMANOID_WALK_SPEED,
+        )))),
+        "JumpPower" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_number(
+            lua,
+            this_ud,
+            "JumpPower",
+            DESTROYED_HUMANOID_JUMP_POWER,
+        )))),
+        "JumpHeight" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_number(
+            lua,
+            this_ud,
+            "JumpHeight",
+            DESTROYED_HUMANOID_JUMP_HEIGHT,
+        )))),
+        "HipHeight" => Ok(LuaValue::Number(f64::from(destroyed_humanoid_number(
+            lua,
+            this_ud,
+            "HipHeight",
+            DESTROYED_HUMANOID_HIP_HEIGHT,
+        )))),
+        "MoveDirection" | "WalkToPoint" => destroyed_humanoid_vector(lua, this_ud, prop_name),
+        "RootPart" => {
+            // No tree is left to search for a HumanoidRootPart child, so only
+            // an explicitly stored reference can resolve.
+            let root = match destroyed_stored(lua, this_ud, "RootPart") {
+                Some(DomValue::Ref(referent)) if !referent.is_none() => {
+                    super::destroyed::instance_from_ref(lua, this.dom_id, referent)
+                }
+                _ => None,
+            };
+            opt_instance_to_lua(lua, root)
+        }
+        // The Animator property is a child reference that is absent from the
+        // reflection database, and Destroy removed the tree the Animator
+        // child lived in, so only an explicitly stored reference resolves.
+        "Animator" => {
+            let animator = match destroyed_stored(lua, this_ud, "Animator") {
+                Some(DomValue::Ref(referent)) if !referent.is_none() => {
+                    super::destroyed::instance_from_ref(lua, this.dom_id, referent)
+                }
+                _ => None,
+            };
+            opt_instance_to_lua(lua, animator)
+        }
+        // HumanoidDescription colours: stored values come from the snapshot,
+        // unset ones answer the live getter's engine grey.
+        "HeadColor" | "TorsoColor" | "LeftArmColor" | "RightArmColor" | "LeftLegColor"
+        | "RightLegColor" => {
+            let color = match destroyed_stored(lua, this_ud, prop_name) {
+                Some(DomValue::Color3(color)) => color,
+                _ => DESTROYED_DESCRIPTION_BODY_COLOR,
+            };
+            LuaValue::dom_value_to_lua(lua, &DomValue::Color3(color)).map_err(LuaError::from)
+        }
+        _ => return None,
+    })
+}
+
+pub(crate) fn destroyed_property_get(
+    lua: &Lua,
+    this: Instance,
+    this_ud: &LuaAnyUserData,
+    prop_name: &str,
+) -> LuaResult<LuaValue> {
+    // Deprecated aliases (`maxHealth`, `size`, ...) read the canonical
+    // property here too, exactly like the generic property path does.
+    if let Some(target) = resolve_property_alias(this.class_name.as_str(), prop_name) {
+        return destroyed_property_get(lua, this, this_ud, target);
+    }
+    // `Humanoid.maxHealth` is a separate canonical entry in the reflection
+    // database rather than an alias, so the live Humanoid bindings route it to
+    // `MaxHealth` storage themselves; the destroyed path does the same here.
+    let prop_name = if prop_name == "maxHealth"
+        && class_is_a(this.class_name, "Humanoid").unwrap_or(false)
+    {
+        "MaxHealth"
+    } else {
+        prop_name
+    };
+    // A destroyed instance still answers every reflected property: stored
+    // values come from the destroy-time snapshot, everything else from the
+    // reflection defaults. Nothing here touches the dom (the node is gone).
+    if prop_name == "archivable" {
+        return Ok(LuaValue::Boolean(destroyed_archivable(lua, this_ud)));
+    }
+    if let Some(result) = destroyed_class_property_get(lua, this, this_ud, prop_name) {
+        return result;
+    }
+    // Deprecated names that share storage with a canonical property.
+    let stored_name = match prop_name {
+        "Velocity" => "AssemblyLinearVelocity",
+        "RotVelocity" => "AssemblyAngularVelocity",
+        "brickColor" => "BrickColor",
+        other => other,
+    };
+    if let Some(info) = find_property_info(this.class_name, stored_name) {
+        if let Some(prop) = destroyed_stored(lua, this_ud, stored_name) {
+            stored_property_to_lua(lua, &this, prop_name, &info, prop)
+        } else {
+            default_property_to_lua(lua, &this, prop_name, &info, false)
+        }
+    } else if let Some(getter) = InstanceRegistry::find_property_getter(lua, &this, prop_name) {
+        getter.call(this_ud.clone())
+    } else if let Some(method) = InstanceRegistry::find_method(lua, &this, prop_name) {
+        Ok(LuaValue::Function(method))
+    } else {
+        // No child lookup: a destroyed instance has no children.
+        Err(LuaError::RuntimeError(format!(
+            "{prop_name} is not a valid member of {}",
+            destroyed_error_display(lua, &this)
+        )))
+    }
+}
+
+/// Stores a property on a destroyed instance, firing its changed signal when
+/// the effective value actually changed.
+fn destroyed_store_property(
+    lua: &Lua,
+    inst: Instance,
+    this_ud: &LuaAnyUserData,
+    name: &str,
+    value: DomValue,
+) -> LuaResult<()> {
+    let changed = destroyed_set_stored_if_changed(lua, this_ud, name, value, || {
+        find_property_info(inst.class_name, name).and_then(|info| info.value_default)
+    });
+    if changed {
+        fire_property_changed(lua, inst, name, None);
+    }
+    Ok(())
+}
+
+fn destroyed_unit_clamped_property(
+    lua: &Lua,
+    inst: Instance,
+    this_ud: &LuaAnyUserData,
+    prop_name: &str,
+    value: &LuaValue,
+) -> LuaResult<()> {
+    let number = cast_f64(value, "float")? as f32;
+    if number.is_nan() {
+        return Err(LuaError::RuntimeError(format!(
+            "Unable to assign property {prop_name}. NaN is not allowed"
+        )));
+    }
+    destroyed_store_property(
+        lua,
+        inst,
+        this_ud,
+        prop_name,
+        DomValue::Float32(number.clamp(0.0, 1.0)),
+    )
+}
+
+/// BasePart's CFrame-backed setters for a destroyed part: one snapshot write
+/// and the same derived notifications the live path fires.
+fn destroyed_set_part_transform(
+    lua: &Lua,
+    inst: Instance,
+    this_ud: &LuaAnyUserData,
+    target: CFrame,
+    assigned: &str,
+) -> LuaResult<()> {
+    let old = destroyed_part_cframe(lua, this_ud);
+    if old == target {
+        return Ok(());
+    }
+    destroyed_store(lua, this_ud, "CFrame", DomValue::CFrame(target.into()));
+    let position_changed = old.0.w_axis.truncate() != target.0.w_axis.truncate();
+    fire_property_changed(lua, inst, assigned, None);
+    if assigned != "CFrame" {
+        fire_property_changed(lua, inst, "CFrame", None);
+    }
+    if position_changed && assigned != "Position" {
+        fire_property_changed(lua, inst, "Position", None);
+    }
+    Ok(())
+}
+
+/// BasePart's class-specific setters (unit clamps, Size clamp, CFrame-derived
+/// Position/Orientation, velocity storage names, read-only members), all
+/// against the destroyed instance's snapshot.
+fn destroyed_class_property_set(
+    lua: &Lua,
+    this: Instance,
+    this_ud: &LuaAnyUserData,
+    prop_name: &str,
+    value: &LuaValue,
+) -> Option<LuaResult<()>> {
+    // Humanoid state keeps the live setters' clamps and derived JumpHeight /
+    // JumpPower relation. Gravity falls back to the engine default because a
+    // destroyed Humanoid no longer has a Workspace ancestor.
+    match prop_name {
+        "Health" | "MaxHealth" | "WalkSpeed" | "JumpPower" | "JumpHeight" | "HipHeight"
+        | "MoveDirection" | "WalkToPoint" | "RootPart" => {
+            if !class_is_a(this.class_name, "Humanoid").unwrap_or(false) {
+                return None;
+            }
+            return match prop_name {
+                "Health" => Some((|| {
+                    let amount = cast_f64(value, "float")? as f32;
+                    let max = destroyed_humanoid_max_health(lua, this_ud).max(0.0);
+                    let new = amount.clamp(0.0, max);
+                    destroyed_store_property(lua, this, this_ud, "Health", DomValue::Float32(new))
+                })()),
+                "MaxHealth" => Some((|| {
+                    let amount = cast_f64(value, "float")? as f32;
+                    // Preserve NaN like the live setter's clamp; only
+                    // negatives are clamped.
+                    let new = if amount < 0.0 { 0.0 } else { amount };
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "MaxHealth",
+                        DomValue::Float32(new),
+                    )?;
+                    let health =
+                        destroyed_humanoid_number(lua, this_ud, "Health", DESTROYED_HUMANOID_HEALTH);
+                    if health > new {
+                        destroyed_store_property(
+                            lua,
+                            this,
+                            this_ud,
+                            "Health",
+                            DomValue::Float32(new),
+                        )?;
+                    }
+                    Ok(())
+                })()),
+                "WalkSpeed" => Some((|| {
+                    let amount = (cast_f64(value, "float")? as f32)
+                        .clamp(-DESTROYED_HUMANOID_MAX_WALK_SPEED, DESTROYED_HUMANOID_MAX_WALK_SPEED);
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "WalkSpeed",
+                        DomValue::Float32(amount),
+                    )
+                })()),
+                "JumpPower" => Some((|| {
+                    let power = (cast_f64(value, "float")? as f32).clamp(0.0, 1000.0);
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "JumpPower",
+                        DomValue::Float32(power),
+                    )?;
+                    let height = power * power / (2.0 * DESTROYED_HUMANOID_GRAVITY);
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "JumpHeight",
+                        DomValue::Float32(height),
+                    )
+                })()),
+                "JumpHeight" => Some((|| {
+                    let height = (cast_f64(value, "float")? as f32).max(0.0);
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "JumpHeight",
+                        DomValue::Float32(height),
+                    )?;
+                    let power = (2.0 * DESTROYED_HUMANOID_GRAVITY * height)
+                        .sqrt()
+                        .clamp(0.0, 1000.0);
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "JumpPower",
+                        DomValue::Float32(power),
+                    )
+                })()),
+                "HipHeight" => Some((|| {
+                    let amount = cast_f64(value, "float")? as f32;
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "HipHeight",
+                        DomValue::Float32(amount),
+                    )
+                })()),
+                "MoveDirection" => Some(Err(LuaError::RuntimeError(
+                    "Failed to set MoveDirection - property is read-only".to_string(),
+                ))),
+                "RootPart" => Some(Err(LuaError::RuntimeError(
+                    "Unable to assign property RootPart. Property is read only".to_string(),
+                ))),
+                "WalkToPoint" => Some((|| {
+                    let vector = vector3_property_value("WalkToPoint", value)?;
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "WalkToPoint",
+                        DomValue::Vector3(dom_vector3(vector.0)),
+                    )
+                })()),
+                _ => None,
+            };
+        }
+        _ => {}
+    }
+    // HumanoidDescription keeps its live setters on a destroyed instance:
+    // colours accept only a Color3 and are stored in the snapshot, scales
+    // go through the same Float32 conversion and clamp to 0..1.
+    if class_is_a(this.class_name, "HumanoidDescription").unwrap_or(false) {
+        match prop_name {
+            "HeadColor" | "TorsoColor" | "LeftArmColor" | "RightArmColor" | "LeftLegColor"
+            | "RightLegColor" => {
+                return Some((|| {
+                    let color = match value.lua_to_dom_value(lua, Some(DomType::Color3)) {
+                        Ok(DomValue::Color3(color)) => color,
+                        Ok(_) => return Err(LuaError::RuntimeError("expected Color3".to_string())),
+                        Err(error) => return Err(error.into()),
+                    };
+                    destroyed_store_property(lua, this, this_ud, prop_name, DomValue::Color3(color))
+                })());
+            }
+            "HeightScale" | "WidthScale" | "DepthScale" | "HeadScale" | "BodyTypeScale"
+            | "ProportionScale" => {
+                return Some((|| {
+                    let number = match value.lua_to_dom_value(lua, Some(DomType::Float32)) {
+                        Ok(DomValue::Float32(number)) => number,
+                        Ok(_) => return Err(LuaError::RuntimeError("expected number".to_string())),
+                        Err(error) => return Err(error.into()),
+                    };
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        prop_name,
+                        DomValue::Float32(number.clamp(0.0, 1.0)),
+                    )
+                })());
+            }
+            _ => {}
+        }
+    }
+    match prop_name {
+        "Transparency" | "Reflectance" | "Size" | "CFrame" | "Position" | "Orientation"
+        | "Rotation" | "brickColor" | "AssemblyLinearVelocity" | "Velocity"
+        | "AssemblyAngularVelocity" | "RotVelocity" | "ExtentsSize" | "ExtentsCFrame"
+        | "CenterOfMass" | "AssemblyCenterOfMass" | "AssemblyRootPart"
+        | "LocalTransparencyModifier" => {
+            if !class_is_a(this.class_name, "BasePart").unwrap_or(false) {
+                return None;
+            }
+            match prop_name {
+                "Transparency" | "Reflectance" => Some(destroyed_unit_clamped_property(
+                    lua, this, this_ud, prop_name, value,
+                )),
+                "Size" => Some((|| {
+                    let size = vector3_property_value("Size", value)?;
+                    let axes = [size.0.x, size.0.y, size.0.z];
+                    // A NaN axis is rejected outright; the engine keeps the
+                    // previous size.
+                    if axes.iter().any(|axis| axis.is_nan()) {
+                        return Ok(());
+                    }
+                    // BasePart.Size is clamped to [0.001, 2048] per axis.
+                    let clamped = Vec3::new(
+                        axes[0].clamp(0.001, 2048.0),
+                        axes[1].clamp(0.001, 2048.0),
+                        axes[2].clamp(0.001, 2048.0),
+                    );
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "Size",
+                        DomValue::Vector3(dom_vector3(clamped)),
+                    )
+                })()),
+                "CFrame" => Some((|| {
+                    let target = cframe_property_value("CFrame", value)?;
+                    destroyed_set_part_transform(lua, this, this_ud, target, "CFrame")
+                })()),
+                "Position" => Some((|| {
+                    let position = vector3_property_value("Position", value)?;
+                    let cframe = destroyed_part_cframe(lua, this_ud);
+                    let target = CFrame(Mat4::from_cols(
+                        cframe.0.x_axis,
+                        cframe.0.y_axis,
+                        cframe.0.z_axis,
+                        position.0.extend(1.0),
+                    ));
+                    destroyed_set_part_transform(lua, this, this_ud, target, "Position")
+                })()),
+                "Orientation" | "Rotation" => Some((|| {
+                    let angles = vector3_property_value(prop_name, value)?;
+                    let radians = angles.0 * (std::f32::consts::PI / 180.0);
+                    let rotation =
+                        Mat4::from_euler(EulerRot::XYZ, radians.x, radians.y, radians.z);
+                    let target = CFrame(Mat4::from_cols(
+                        rotation.x_axis,
+                        rotation.y_axis,
+                        rotation.z_axis,
+                        destroyed_part_cframe(lua, this_ud).0.w_axis,
+                    ));
+                    destroyed_set_part_transform(lua, this, this_ud, target, prop_name)
+                })()),
+                "brickColor" => Some((|| {
+                    let dom_value =
+                        cast_property_value(lua, "BrickColor", DomType::BrickColor, value)?;
+                    destroyed_store_property(lua, this, this_ud, "BrickColor", dom_value)
+                })()),
+                "AssemblyLinearVelocity" | "Velocity" => Some((|| {
+                    let vector = vector3_property_value("AssemblyLinearVelocity", value)?;
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "AssemblyLinearVelocity",
+                        DomValue::Vector3(dom_vector3(vector.0)),
+                    )
+                })()),
+                "AssemblyAngularVelocity" | "RotVelocity" => Some((|| {
+                    let vector = vector3_property_value("AssemblyAngularVelocity", value)?;
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "AssemblyAngularVelocity",
+                        DomValue::Vector3(dom_vector3(vector.0)),
+                    )
+                })()),
+                "ExtentsSize" | "ExtentsCFrame" | "CenterOfMass" | "AssemblyCenterOfMass"
+                | "AssemblyRootPart" => Some(read_only_property(prop_name)),
+                "LocalTransparencyModifier" => Some((|| {
+                    let number = cast_f64(value, "float")? as f32;
+                    destroyed_store_property(
+                        lua,
+                        this,
+                        this_ud,
+                        "LocalTransparencyModifier",
+                        DomValue::Float32(number),
+                    )
+                })()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn destroyed_property_set(
+    lua: &Lua,
+    this: Instance,
+    this_ud: &LuaAnyUserData,
+    prop_name: &str,
+    prop_value: LuaValue,
+) -> LuaResult<()> {
+    // Deprecated aliases write the canonical property, like the live path.
+    if let Some(target) = resolve_property_alias(this.class_name.as_str(), prop_name) {
+        return destroyed_property_set(lua, this, this_ud, target, prop_value);
+    }
+    // See `destroyed_property_get`: the Humanoid lowercase twin shares storage.
+    let prop_name = if prop_name == "maxHealth"
+        && class_is_a(this.class_name, "Humanoid").unwrap_or(false)
+    {
+        "MaxHealth"
+    } else {
+        prop_name
+    };
+    match prop_name {
+        "ClassName" => return read_only_property("ClassName"),
+        "archivable" | "Archivable" => {
+            let archivable = lua_truthy(&prop_value);
+            if destroyed_stored(lua, this_ud, "Archivable") != Some(DomValue::Bool(archivable)) {
+                destroyed_store(lua, this_ud, "Archivable", DomValue::Bool(archivable));
+                signals::fire_property_changed(lua, this, "Archivable");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    if let Some(result) =
+        destroyed_class_property_set(lua, this, this_ud, prop_name, &prop_value)
+    {
+        return result;
+    }
+
+    // Read-only enforcement for every property the reflection database
+    // declares as such (Mass, ExtentsSize, ...), before type conversion.
+    if property_is_read_only(&this, prop_name) {
+        return read_only_property(prop_name);
+    }
+
+    if let Some(info) = find_property_info(this.class_name, prop_name) {
+        if let Some(enum_name) = info.enum_name.as_deref() {
+            let item = enum_item_for_assignment(prop_name, enum_name, &prop_value)?;
+            let item_value = item.value;
+            let old_value = match destroyed_stored(lua, this_ud, prop_name) {
+                Some(DomValue::Enum(value)) => Some(value.to_u32()),
+                Some(DomValue::EnumItem(item)) => Some(item.value),
+                _ => info.enum_default,
+            };
+            if old_value == Some(item_value) {
+                return Ok(());
+            }
+            destroyed_store(lua, this_ud, prop_name, DomValue::EnumItem(item.into()));
+            signals::fire_property_changed(lua, this, prop_name);
+            Ok(())
+        } else if let Some(dom_type) = info.value_type {
+            let dom_value = cast_property_value(lua, prop_name, dom_type, &prop_value)?;
+            if destroyed_set_stored_if_changed(lua, this_ud, prop_name, dom_value, || {
+                info.value_default
+            }) {
+                fire_property_changed(lua, this, prop_name, None);
+            }
+            Ok(())
+        } else {
+            Err(LuaError::RuntimeError(format!(
+                "Failed to set property '{prop_name}' - malformed property info",
+            )))
+        }
+    } else if let Some(setter) = InstanceRegistry::find_property_setter(lua, &this, prop_name) {
+        setter.call((this_ud.clone(), prop_value))
+    } else {
+        Err(LuaError::RuntimeError(format!(
+            "{prop_name} is not a valid member of {}",
+            destroyed_error_display(lua, &this)
+        )))
+    }
+}
+
 pub(crate) fn ensure_not_destroyed(inst: &Instance) -> LuaResult<()> {
     if inst.is_destroyed() {
         Err(LuaError::RuntimeError(
@@ -2242,17 +3337,6 @@ pub(crate) fn ensure_not_destroyed(inst: &Instance) -> LuaResult<()> {
     } else {
         Ok(())
     }
-}
-
-/// The engine's message for an unknown instance member: it names the member,
-/// the class, and the quoted instance name (e.g. `Foo is not a valid member of
-/// Part "Part"`).
-fn invalid_member_error(inst: &Instance, member: &str) -> LuaError {
-    LuaError::RuntimeError(format!(
-        "{member} is not a valid member of {} \"{}\"",
-        inst.get_class_name(),
-        inst.get_name()
-    ))
 }
 
 /*
@@ -2274,6 +3358,12 @@ fn instance_property_get(
     this_ud: &LuaAnyUserData,
     prop_name: &str,
 ) -> LuaResult<LuaValue> {
+    // Deprecated aliases (`size`, `maxHealth`, ...) are the same property as
+    // their canonical name in the engine: forward the whole lookup so reads,
+    // defaults and derived getters behave exactly as the canonical property.
+    if let Some(target) = resolve_property_alias(this.class_name.as_str(), prop_name) {
+        return instance_property_get(lua, this, this_ud, target);
+    }
     match prop_name {
         "ClassName" => return this.get_class_name().into_lua(lua),
         "Parent" => {
@@ -2298,13 +3388,21 @@ fn instance_property_get(
 
     if prop_name == "Name" {
         // A destroyed instance is only detached, so its name stays readable.
-        if this.is_destroyed() {
-            return destroyed_name(lua, this).into_lua(lua);
-        }
-        return effective_instance_name(&this).into_lua(lua);
+        // Liveness and the name come from a single dom read.
+        return match live_effective_name(&this) {
+            Some(name) => name.into_lua(lua),
+            None => destroyed_name(lua, this).into_lua(lua),
+        };
     }
 
-    ensure_not_destroyed(&this)?;
+    // One dom read both checks liveness and fetches the stored value, so a
+    // property read takes one registry lock instead of two.
+    let stored = match this.stored_property_if_alive(prop_name) {
+        Some(stored) => stored,
+        // The dom entry is gone, but the object still lives through its
+        // destroy-time snapshot.
+        None => return destroyed_property_get(lua, this, this_ud, prop_name),
+    };
 
     if prop_name == "archivable" {
         return Ok(LuaValue::Boolean(instance_archivable(&this)));
@@ -2315,51 +3413,10 @@ fn instance_property_get(
     }
 
     if let Some(info) = find_property_info(this.class_name, prop_name) {
-        if let Some(prop) = this.get_property(prop_name) {
-            if let DomValue::Enum(enum_value) = prop {
-                let enum_name = info.enum_name.ok_or_else(|| {
-                    LuaError::RuntimeError(format!(
-                        "Failed to get property '{prop_name}' - encountered unknown enum",
-                    ))
-                })?;
-                let enum_item = EnumItem::from_enum_name_and_value(&enum_name, enum_value.to_u32())
-                    .ok_or_else(|| {
-                        LuaError::RuntimeError(format!(
-                            "Failed to get property '{}' - Enum.{} does not contain numeric value {}",
-                            prop_name, enum_name, enum_value.to_u32()
-                        ))
-                    })?;
-                enum_item_to_lua(lua, enum_item)
-            } else if let DomValue::Ref(referent) = prop {
-                // Must use the helper instead of dom_value_to_lua to preserve stable identity
-                opt_instance_to_lua(lua, Instance::new_opt(this.dom_id, referent))
-            } else {
-                Ok(LuaValue::dom_value_to_lua(lua, &prop)?)
-            }
-        } else if let Some(prop) = migration::get(&this, &info) {
-            Ok(LuaValue::dom_value_to_lua(lua, &prop)?)
-        } else if let (Some(enum_name), Some(enum_value)) = (info.enum_name, info.enum_default) {
-            let enum_item = EnumItem::from_enum_name_and_value(&enum_name, enum_value)
-                .ok_or_else(|| {
-                    LuaError::RuntimeError(format!(
-                        "Failed to get property '{prop_name}' - Enum.{enum_name} does not contain numeric value {enum_value}",
-                    ))
-                })?;
-            enum_item_to_lua(lua, enum_item)
-        } else if let Some(prop_default) = info.value_default {
-            Ok(LuaValue::dom_value_to_lua(lua, prop_default)?)
-        } else if info.value_type.is_some() {
-            if info.value_type == Some(DomType::Ref) {
-                Ok(LuaValue::Nil)
-            } else {
-                Err(LuaError::RuntimeError(format!(
-                    "Failed to get property '{prop_name}' - missing default value",
-                )))
-            }
+        if let Some(prop) = stored {
+            stored_property_to_lua(lua, &this, prop_name, &info, prop)
         } else {
-            Err(LuaError::RuntimeError(format!(
-                "Failed to get property '{prop_name}' - malformed property info",
-            )))
+            default_property_to_lua(lua, &this, prop_name, &info, true)
         }
     } else if let Some(getter) = InstanceRegistry::find_property_getter(lua, &this, prop_name) {
         // The canonical userdata is passed - no borrow is held at this point,
@@ -2367,10 +3424,13 @@ fn instance_property_get(
         getter.call(this_ud.clone())
     } else if let Some(method) = InstanceRegistry::find_method(lua, &this, prop_name) {
         Ok(LuaValue::Function(method))
-    } else if let Some(inst) = this.find_child(|inst| inst.name.as_str() == prop_name) {
+    } else if let Some(inst) = super::dom_registry::find_named_child(this, prop_name) {
         instance_to_lua(lua, inst)
     } else {
-        Err(invalid_member_error(&this, prop_name))
+        Err(LuaError::RuntimeError(format!(
+            "{prop_name} is not a valid member of {}",
+            instance_error_display(&this)
+        )))
     }
 }
 
@@ -2391,6 +3451,10 @@ fn instance_property_set(
     prop_name: &str,
     prop_value: LuaValue,
 ) -> LuaResult<()> {
+    // Deprecated aliases write the canonical property, like the engine.
+    if let Some(target) = resolve_property_alias(this.class_name.as_str(), prop_name) {
+        return instance_property_set(lua, this, this_ud, target, prop_value);
+    }
     // These stay meaningful on a destroyed instance: Destroyed is read only,
     // the name lives in a side cache, and the engine reports a locked Parent
     // instead of a dead instance.
@@ -2411,7 +3475,11 @@ fn instance_property_set(
         }
         _ => {}
     }
-    ensure_not_destroyed(&this)?;
+    // From here on the dom-backed handlers cannot run: a destroyed instance
+    // reads and writes its own snapshot instead.
+    if this.is_destroyed() {
+        return destroyed_property_set(lua, this, this_ud, prop_name, prop_value);
+    }
 
     match prop_name {
         "ClassName" => return read_only_property("ClassName"),
@@ -2482,30 +3550,7 @@ fn instance_property_set(
 
     if let Some(info) = find_property_info(this.class_name, prop_name) {
         if let Some(enum_name) = info.enum_name {
-            let item = match &prop_value {
-                // Enum properties accept the item's exact name as a string.
-                LuaValue::String(name) => {
-                    let name = name.to_string_lossy();
-                    EnumItem::from_enum_name_and_name(&enum_name, &name).ok_or_else(|| {
-                        LuaError::RuntimeError(format!(
-                            "Unable to assign property {prop_name}. Invalid value \"{name}\" for enum {enum_name}"
-                        ))
-                    })?
-                }
-                LuaValue::UserData(ud) => match ud.borrow::<EnumItem>() {
-                    Ok(item) => (*item).clone(),
-                    Err(_) => {
-                        return Err(assign_expected(prop_name, "EnumItem", &prop_value));
-                    }
-                },
-                other => return Err(assign_expected(prop_name, "EnumItem", other)),
-            };
-            if item.parent.desc.name != enum_name.as_ref() {
-                return Err(LuaError::RuntimeError(format!(
-                    "EnumItem of type {enum_name} expected, got an EnumItem of type {}",
-                    item.parent.desc.name
-                )));
-            }
+            let item = enum_item_for_assignment(prop_name, &enum_name, &prop_value)?;
             let item_value = item.value;
             let old_value = match this.get_property(prop_name) {
                 Some(DomValue::Enum(value)) => Some(value.to_u32()),
@@ -2524,17 +3569,17 @@ fn instance_property_set(
                 migration::set(&this, prop_name, property_migration, dom_value)?;
                 signals::fire_property_changed(lua, this, prop_name);
                 Ok(())
-            } else if effective_value_eq(&this, prop_name, &dom_value, || info.value_default) {
+            } else if replace_property_if_changed(&this, prop_name, dom_value, || info.value_default)
+            {
                 // Same-value assignment is a no-op in Roblox: no
                 // write and no Changed signal. The comparison is
                 // against the effective value, stored or default.
-                Ok(())
-            } else {
-                this.set_property(prop_name, dom_value);
                 // The Changed argument only carries the value for
                 // ValueBase.Value, which the class-specific path above
                 // already handles; here it is always the property name.
                 fire_property_changed(lua, this, prop_name, None);
+                Ok(())
+            } else {
                 Ok(())
             }
         } else {
@@ -2545,6 +3590,9 @@ fn instance_property_set(
     } else if let Some(setter) = InstanceRegistry::find_property_setter(lua, &this, prop_name) {
         setter.call((this_ud.clone(), prop_value))
     } else {
-        Err(invalid_member_error(&this, prop_name))
+        Err(LuaError::RuntimeError(format!(
+            "{prop_name} is not a valid member of {}",
+            instance_error_display(&this)
+        )))
     }
 }

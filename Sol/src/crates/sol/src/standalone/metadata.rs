@@ -81,10 +81,9 @@ impl Metadata {
             .set_coverage_level(0)
             .set_debug_level(1);
 
+        let contents = script_contents.into();
+        let bytecode = compiler.compile(sol_utils::script_source(&contents))?;
         let mut patched_bin = fs::read(base_exe_path).await?;
-
-        // Compile luau input into bytecode
-        let bytecode = compiler.compile(script_contents.into())?;
 
         // Append the bytecode / metadata to the end
         let meta = Self { bytecode };

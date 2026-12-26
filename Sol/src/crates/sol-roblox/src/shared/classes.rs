@@ -2,9 +2,31 @@ use mlua::prelude::*;
 
 use rbx_dom_weak::types::Variant as DomValue;
 
-use crate::instance::{Instance, instance_to_lua};
+use crate::instance::{Instance, base, instance_error_display, instance_to_lua};
 
 use super::instance::class_is_a;
+
+/// The engine's `ClassName "Name"` spelling for a member error. A destroyed
+/// instance's name comes from the destroy-time snapshot (the dom entry, and so
+/// `Instance::get_name`, is gone).
+fn member_error_display(lua: &Lua, this: &Instance) -> String {
+    if this.is_destroyed() {
+        base::destroyed_error_display(lua, this)
+    } else {
+        instance_error_display(this)
+    }
+}
+
+/// The canonical userdata of a destroyed instance; the property snapshot is
+/// keyed by it.
+pub(crate) fn snapshot_userdata(lua: &Lua, this: &Instance) -> LuaResult<LuaAnyUserData> {
+    match instance_to_lua(lua, *this)? {
+        LuaValue::UserData(userdata) => Ok(userdata),
+        _ => Err(LuaError::RuntimeError(
+            "Instance has been destroyed".to_string(),
+        )),
+    }
+}
 
 pub(crate) fn add_class_restricted_getter<F: LuaUserDataFields<Instance>, R, G>(
     fields: &mut F,
@@ -16,18 +38,20 @@ pub(crate) fn add_class_restricted_getter<F: LuaUserDataFields<Instance>, R, G>(
     G: 'static + Fn(&Lua, &Instance) -> LuaResult<R>,
 {
     fields.add_field_method_get(field_name, move |lua, this| {
-        if this.is_destroyed() {
-            Err(LuaError::RuntimeError(
-                "Instance has been destroyed".to_string(),
-            ))
-        } else if class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
-            field_getter(lua, this)
-        } else {
-            Err(LuaError::RuntimeError(format!(
+        if !class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
+            return Err(LuaError::RuntimeError(format!(
                 "{field_name} is not a valid member of {}",
-                this.get_class_name()
-            )))
+                member_error_display(lua, this)
+            )));
         }
+        // A destroyed instance keeps answering its class-restricted
+        // properties from the destroy-time snapshot (or the reflection
+        // default), like every other property.
+        if this.is_destroyed() {
+            let userdata = snapshot_userdata(lua, this)?;
+            return base::destroyed_property_get(lua, *this, &userdata, field_name)?.into_lua(lua);
+        }
+        field_getter(lua, this)?.into_lua(lua)
     });
 }
 
@@ -38,22 +62,29 @@ pub(crate) fn add_class_restricted_setter<F: LuaUserDataFields<Instance>, A, G>(
     field_name: &'static str,
     field_getter: G,
 ) where
-    A: FromLua,
+    A: FromLua + IntoLua,
     G: 'static + Fn(&Lua, &Instance, A) -> LuaResult<()>,
 {
-    fields.add_field_method_set(field_name, move |lua, this, value| {
-        if this.is_destroyed() {
-            Err(LuaError::RuntimeError(
-                "Instance has been destroyed".to_string(),
-            ))
-        } else if class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
-            field_getter(lua, this, value)
-        } else {
-            Err(LuaError::RuntimeError(format!(
+    fields.add_field_method_set(field_name, move |lua, this, value: A| {
+        if !class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
+            return Err(LuaError::RuntimeError(format!(
                 "{field_name} is not a valid member of {}",
-                this.get_class_name()
-            )))
+                member_error_display(lua, this)
+            )));
         }
+        // A destroyed instance writes the class-restricted property into its
+        // snapshot through the same path as every other property.
+        if this.is_destroyed() {
+            let userdata = snapshot_userdata(lua, this)?;
+            return base::destroyed_property_set(
+                lua,
+                *this,
+                &userdata,
+                field_name,
+                value.into_lua(lua)?,
+            );
+        }
+        field_getter(lua, this, value)
     });
 }
 
@@ -68,18 +99,22 @@ pub(crate) fn add_class_restricted_method<M: LuaUserDataMethods<Instance>, A, R,
     F: 'static + Fn(&Lua, &Instance, A) -> LuaResult<R>,
 {
     methods.add_method(method_name, move |lua, this, args| {
-        if this.is_destroyed() {
-            Err(LuaError::RuntimeError(
-                "Instance has been destroyed".to_string(),
-            ))
-        } else if class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
-            method(lua, this, args)
-        } else {
-            Err(LuaError::RuntimeError(format!(
+        // Class first: a method the instance's class does not have is a member
+        // error whether or not the instance was destroyed (the snapshot supplies
+        // the name). A matching class on a destroyed instance can not run: the
+        // dom entry the method works on is gone.
+        if !class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
+            return Err(LuaError::RuntimeError(format!(
                 "{method_name} is not a valid member of {}",
-                this.get_class_name()
-            )))
+                member_error_display(lua, this)
+            )));
         }
+        if this.is_destroyed() {
+            return Err(LuaError::RuntimeError(
+                "Instance has been destroyed".to_string(),
+            ));
+        }
+        method(lua, this, args)
     });
 }
 
@@ -94,18 +129,22 @@ pub(crate) fn add_class_restricted_method_mut<M: LuaUserDataMethods<Instance>, A
     F: 'static + Fn(&Lua, &mut Instance, A) -> LuaResult<R>,
 {
     methods.add_method_mut(method_name, move |lua, this, args| {
-        if this.is_destroyed() {
-            Err(LuaError::RuntimeError(
-                "Instance has been destroyed".to_string(),
-            ))
-        } else if class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
-            method(lua, this, args)
-        } else {
-            Err(LuaError::RuntimeError(format!(
+        // Class first: a method the instance's class does not have is a member
+        // error whether or not the instance was destroyed (the snapshot supplies
+        // the name). A matching class on a destroyed instance can not run: the
+        // dom entry the method works on is gone.
+        if !class_is_a(this.get_class_name(), class_name).unwrap_or(false) {
+            return Err(LuaError::RuntimeError(format!(
                 "{method_name} is not a valid member of {}",
-                this.get_class_name()
-            )))
+                member_error_display(lua, this)
+            )));
         }
+        if this.is_destroyed() {
+            return Err(LuaError::RuntimeError(
+                "Instance has been destroyed".to_string(),
+            ));
+        }
+        method(lua, this, args)
     });
 }
 

@@ -19,7 +19,7 @@ use std::{collections::HashMap, sync::Mutex};
 use mlua::{AppDataRef, prelude::*};
 use rbx_dom_weak::types::{Ref as DomRef, Variant as DomValue};
 
-use super::{Instance, dom_registry::DomId};
+use super::{Instance, dom_registry::DomId, instance_error_display};
 
 const REGISTRY_KEY: &str = "__sol_instance_signals";
 
@@ -47,9 +47,12 @@ struct SignalIndex {
 }
 
 fn signal_index(lua: &Lua) -> AppDataRef<'_, SignalIndex> {
-    if lua.app_data_ref::<SignalIndex>().is_none() {
-        lua.set_app_data(SignalIndex::default());
+    // One app-data lookup on the common path: every signal fire and
+    // existence check goes through here.
+    if let Some(index) = lua.app_data_ref::<SignalIndex>() {
+        return index;
     }
+    lua.set_app_data(SignalIndex::default());
     lua.app_data_ref::<SignalIndex>()
         .expect("Missing SignalIndex in app data")
 }
@@ -201,10 +204,6 @@ pub(crate) fn event_signal(
         "Destroying" => Some("event:Destroying"),
         "AttributeChanged" => Some("event:AttributeChanged"),
         "Changed" => Some("event:Changed"),
-        // Physics touch events exist on every BasePart. Sol does not simulate
-        // collisions, so the signals are real but never fire.
-        "Touched" if target.is_a("BasePart") => Some("event:Touched"),
-        "TouchEnded" if target.is_a("BasePart") => Some("event:TouchEnded"),
         "ItemAdded" if target.is_a("CollectionService") => Some("event:ItemAdded"),
         "ItemRemoved" if target.is_a("CollectionService") => Some("event:ItemRemoved"),
         "TagAdded" if target.is_a("CollectionService") => Some("event:TagAdded"),
@@ -549,15 +548,15 @@ pub(crate) fn fire(lua: &Lua, target: Instance, kind: &str, args: &[LuaValue]) {
     let Some(id) = signal_id(lua, &target, kind) else {
         return;
     };
-    if should_defer(&target, kind) && defer_fire(lua, id, args) {
+    fire_interned(lua, &target, kind, id, args);
+}
+
+/// Fires an already-interned signal id. `kind` only selects deferral behavior.
+fn fire_interned(lua: &Lua, target: &Instance, kind: &str, id: u64, args: &[LuaValue]) {
+    if should_defer(target, kind) && defer_fire(lua, id, args) {
         return;
     }
     fire_now(lua, id, args);
-}
-
-/// Fires `prop:<name>` without allocating the key on the heap.
-pub(crate) fn fire_property_signal(lua: &Lua, target: Instance, prop_name: &str) {
-    with_prefixed_kind("prop:", prop_name, |kind| fire(lua, target, kind, &[]));
 }
 
 /// Fires `prefix .. suffix` (a tag-scoped signal kind such as
@@ -573,13 +572,51 @@ pub(crate) fn fire_with_prefix(
 }
 
 pub(crate) fn fire_property_changed(lua: &Lua, target: Instance, prop_name: &str) {
-    fire_property_signal(lua, target, prop_name);
-    // Skip the string allocation when nobody listens to Changed.
-    if !has_signal(lua, &target, "event:Changed") {
+    fire_property_changed_with(lua, &target, prop_name, || match lua.create_string(prop_name) {
+        Ok(name) => LuaValue::String(name),
+        Err(_) => LuaValue::Nil,
+    });
+}
+
+/// Fires the `prop:<name>` signal and `Changed` for one property write.
+///
+/// Both signal ids are found under a single index lock: most writes have no
+/// listener for either, and then this costs one lock and one pair lookup with
+/// nothing allocated. `changed_arg` builds the `Changed` argument and only
+/// runs when something listens to `Changed`.
+pub(crate) fn fire_property_changed_with(
+    lua: &Lua,
+    target: &Instance,
+    prop_name: &str,
+    changed_arg: impl FnOnce() -> LuaValue,
+) {
+    let (prop_id, changed_id) = with_prefixed_kind("prop:", prop_name, |kind| {
+        let index = signal_index(lua);
+        let by_key = lock_index(&index.by_key);
+        match by_key.get(&(target.dom_id, target.dom_ref)) {
+            Some(kinds) => (
+                kinds.get(kind).copied(),
+                kinds.get("event:Changed").copied(),
+            ),
+            None => (None, None),
+        }
+    });
+    if prop_id.is_none() && changed_id.is_none() {
         return;
     }
-    if let Ok(name) = lua.create_string(prop_name) {
-        fire(lua, target, "event:Changed", &[LuaValue::String(name)]);
+    // Neither a property signal nor Changed is an ancestry event, so one
+    // deferral decision covers both.
+    let defer = should_defer(target, "event:Changed");
+    let fire_one = |id: u64, args: &[LuaValue]| {
+        if !(defer && defer_fire(lua, id, args)) {
+            fire_now(lua, id, args);
+        }
+    };
+    if let Some(id) = prop_id {
+        fire_one(id, &[]);
+    }
+    if let Some(id) = changed_id {
+        fire_one(id, &[changed_arg()]);
     }
 }
 
@@ -723,7 +760,10 @@ fn lua_type_name(value: &LuaValue) -> &'static str {
 }
 
 fn not_a_member(target: &Instance, member: &str) -> LuaError {
-    LuaError::RuntimeError(format!("{member} is not a valid member of {target}"))
+    LuaError::RuntimeError(format!(
+        "{member} is not a valid member of {}",
+        instance_error_display(target)
+    ))
 }
 
 /*
@@ -747,7 +787,7 @@ return function(callbacks, resolveKey, member, callbackName, mode, resolvePlayer
     return function(self, ...)
         local key = resolveKey(self, className)
         if key == nil then
-            error(member .. " is not a valid member of " .. tostring(self), 0)
+            error(member .. " is not a valid member of " .. self.ClassName .. ' "' .. self.Name .. '"', 0)
         end
         if mode == "client" then
             local player = ...

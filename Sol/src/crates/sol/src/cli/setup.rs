@@ -8,7 +8,7 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 
 const LUAURC_PATH: &str = ".luaurc";
-const LUNE_ALIAS: &str = "sol";
+const SOL_ALIAS: &str = "sol";
 
 /// Set up type definitions for your editor
 #[derive(Debug, Clone, Parser)]
@@ -103,22 +103,22 @@ fn merge_luaurc_alias(luaurc: &mut JsonValue, version: &str) -> bool {
 
     match root.get_mut("aliases") {
         Some(JsonValue::Object(aliases)) => {
-            if aliases.get(LUNE_ALIAS) == Some(&target) {
+            if aliases.get(SOL_ALIAS) == Some(&target) {
                 false
             } else {
-                aliases.insert(String::from(LUNE_ALIAS), target);
+                aliases.insert(String::from(SOL_ALIAS), target);
                 true
             }
         }
         Some(slot) => {
             let mut aliases = serde_json::Map::new();
-            aliases.insert(String::from(LUNE_ALIAS), target);
+            aliases.insert(String::from(SOL_ALIAS), target);
             *slot = JsonValue::Object(aliases);
             true
         }
         None => {
             let mut aliases = serde_json::Map::new();
-            aliases.insert(String::from(LUNE_ALIAS), target);
+            aliases.insert(String::from(SOL_ALIAS), target);
             root.insert(String::from("aliases"), JsonValue::Object(aliases));
             true
         }

@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fixed not being able to set Instance reference properties to `nil`
-- Fixed a rare panic in `lune-roblox` when creating and destroying instances from multiple threads at the same time
+- Fixed a rare panic in `sol-roblox` when creating and destroying instances from multiple threads at the same time
 - Fixed arithmetic on `Vector2int16` and `Vector3int16` not wrapping around the 16-bit range like in Roblox, and dividing them by zero causing a panic
 - Fixed `CFrame.lookAt`, `CFrame.lookAlong` and `CFrame.new(pos, lookAt)` producing `NaN` when looking straight up or down
 - Fixed `BrickColor.new` returning `Teal` instead of `Medium stone grey` for unknown names and numbers
@@ -50,16 +50,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## `0.11.1` - October 21st, 2026
 
-This release addresses a security vulnerability with HTTPS certificates. If you are using `net.request`, especially with untrusted / dynamic input, it is suggested that you upgrade Lune. You can read more about the vulnerability [here](https://rustsec.org/advisories/RUSTSEC-2026-0382).
+This release addresses a security vulnerability with HTTPS certificates. If you are using `net.request`, especially with untrusted / dynamic input, it is suggested that you upgrade Sol. You can read more about the vulnerability [here](https://rustsec.org/advisories/RUSTSEC-2026-0382).
 
 ### Fixed
 
-- Fixed a regression where passing fractional numeric args to certain datatype constructors in `@sol/roblox` would error in Lune `0.12` while they did not in `0.11` nor in Roblox
+- Fixed a regression where passing fractional numeric args to certain datatype constructors in `@sol/roblox` would error in Sol `0.12` while they did not in `0.11` nor in Roblox
 
 ## `0.11.0` - October 11th, 2026
 
-This version of Lune contains one breaking change for scripts - the `stop` function on web server handles returned by `net.serve` is now a method, meaning `handle.stop()` is now `handle:stop()`.
-If you use any of the Lune crates as a dependency, Lune now also uses `mlua` version `0.12`, and you may need to upgrade as well.
+This version of Sol contains one breaking change for scripts - the `stop` function on web server handles returned by `net.serve` is now a method, meaning `handle.stop()` is now `handle:stop()`.
+If you use any of the Sol crates as a dependency, Sol now also uses `mlua` version `0.12`, and you may need to upgrade as well.
 
 ### Added
 
@@ -88,16 +88,16 @@ If you use any of the Lune crates as a dependency, Lune now also uses `mlua` ver
 
 ### Internal Changes
 
-- Upgraded to `mlua` version `0.12` - if you use any of the Lune crates as a dependency, you may also need to upgrade
-- Removed the deprecated `jit` module alias from the `lune-utils` crate - please use the `process` module directly instead
+- Upgraded to `mlua` version `0.12` - if you use any of the Sol crates as a dependency, you may also need to upgrade
+- Removed the deprecated `jit` module alias from the `sol-utils` crate - please use the `process` module directly instead
 - Updated all dependencies to their latest major versions, and removed several unused ones
 
-[#405]: https://github.com/lune-org/lune/pull/405
-[#423]: https://github.com/lune-org/lune/pull/423
-[#400]: https://github.com/lune-org/lune/pull/400
-[#417]: https://github.com/lune-org/lune/pull/417
-[#419]: https://github.com/lune-org/lune/pull/419
-[#410]: https://github.com/lune-org/lune/pull/410
+[#405]: https://github.com/sol-org/sol/pull/405
+[#423]: https://github.com/sol-org/sol/pull/423
+[#400]: https://github.com/sol-org/sol/pull/400
+[#417]: https://github.com/sol-org/sol/pull/417
+[#419]: https://github.com/sol-org/sol/pull/419
+[#410]: https://github.com/sol-org/sol/pull/410
 
 ## `0.10.5` - July 2nd, 2026
 
@@ -137,20 +137,20 @@ If you use any of the Lune crates as a dependency, Lune now also uses `mlua` ver
 - Fixed `NumberSequence.new(start, end)` silently ignoring its second constructor argument
 - Fixed `ColorSequence.new(start, end)` silently ignoring its second constructor argument ([#391])
 - Fixed the `close` method on a child process writer not closing it ([#359])
-- Fixed truncation of `lune build` output paths containing dots on non-Windows targets ([#396])
+- Fixed truncation of `sol build` output paths containing dots on non-Windows targets ([#396])
 - Fixed deserialization of Roblox place/model files failing due to Tags now serializing using SharedString ([#397])
 
-[#391]: https://github.com/lune-org/lune/pull/391
-[#359]: https://github.com/lune-org/lune/pull/359
-[#396]: https://github.com/lune-org/lune/pull/396
-[#397]: https://github.com/lune-org/lune/pull/397
+[#391]: https://github.com/sol-org/sol/pull/391
+[#359]: https://github.com/sol-org/sol/pull/359
+[#396]: https://github.com/sol-org/sol/pull/396
+[#397]: https://github.com/sol-org/sol/pull/397
 
 ## `0.10.4` - October 14th, 2025
 
 ### Added
 
 - Added support for the `jsonc` serialization format in the `serde` standard library
-- Added an `mlua` feature flag to `lune-roblox`, so that it may be used from Rust without bundling the entirety of Luau
+- Added an `mlua` feature flag to `sol-roblox`, so that it may be used from Rust without bundling the entirety of Luau
 
 ### Changed
 
@@ -162,7 +162,7 @@ If you use any of the Lune crates as a dependency, Lune now also uses `mlua` ver
 - Fixed attribute name validation being too strict in the `roblox` standard library, not allowing the characters `/.-`
 - Fixed various issues in the `roblox` standard library caused by an outdated reflection database and version of `rbx-dom` ([#358])
 
-[#358]: https://github.com/lune-org/lune/pull/358
+[#358]: https://github.com/sol-org/sol/pull/358
 
 ## `0.10.3` - October 6th, 2025
 
@@ -175,8 +175,8 @@ If you use any of the Lune crates as a dependency, Lune now also uses `mlua` ver
 - Fixed `readToEnd` being slow for child processes with large output ([#354])
 - Fixed `process.exec` not reading stdio until child exits ([#353])
 
-[#354]: https://github.com/lune-org/lune/pull/354
-[#353]: https://github.com/lune-org/lune/pull/353
+[#354]: https://github.com/sol-org/sol/pull/354
+[#353]: https://github.com/sol-org/sol/pull/353
 
 ## `0.10.2` - August 31st, 2025
 
@@ -184,35 +184,35 @@ If you use any of the Lune crates as a dependency, Lune now also uses `mlua` ver
 
 - Added support for the ZSTD compression format in the `serde` standard library ([#339])
 - Added support for `UniqueId` properties to the `roblox` standard library ([#343])
-- Added prebuilt Lune binaries for Windows on ARM to GitHub releases
+- Added prebuilt Sol binaries for Windows on ARM to GitHub releases
 
 ### Changed
 
 - Updated to Luau version `0.688`
-- Lune no longer depends on `liblzma`, making it easier to install on macOS
+- Sol no longer depends on `liblzma`, making it easier to install on macOS
 - Prebuilt binaries for Ubuntu now use an older version (22.04) for better GLIBC compatibility
 
 ### Fixed
 
-- Fixed Lune crashing while emitting an error and parsing its source
+- Fixed Sol crashing while emitting an error and parsing its source
 
-[#339]: https://github.com/lune-org/lune/pull/339
-[#343]: https://github.com/lune-org/lune/pull/343
+[#339]: https://github.com/sol-org/sol/pull/339
+[#343]: https://github.com/sol-org/sol/pull/343
 
 ## `0.10.1` - July 16th, 2025
 
 ### Fixed
 
-- Fixed a regression where it was not possible to run directories with `init.luau` files in them directly using `lune run directory-name`.
+- Fixed a regression where it was not possible to run directories with `init.luau` files in them directly using `sol run directory-name`.
 - Fixed a panic when calling `process.exit` inside a file that `require` was called on. ([#333])
 - Fixed a panic when calling `process.exit` inside a request handler for `net.serve`. ([#333])
 
-[#333]: https://github.com/lune-org/lune/pull/333
+[#333]: https://github.com/sol-org/sol/pull/333
 
 ## `0.10.0` - July 15th, 2025
 
-This version of Lune contains a major internal refactoring of the `require` function, now using the proper require-by-string APIs exposed by Luau.
-If you relied on any (incorrect) behavior of relative, non-`@self` requires, from within `init.luau` files in Lune `0.9.0`, you may need to update your code.
+This version of Sol contains a major internal refactoring of the `require` function, now using the proper require-by-string APIs exposed by Luau.
+If you relied on any (incorrect) behavior of relative, non-`@self` requires, from within `init.luau` files in Sol `0.9.0`, you may need to update your code.
 No other usages of `require` will be affected - but if you previously encountered any internal bugs or panics during `require`, these will have been fixed!
 
 ### Added
@@ -250,18 +250,18 @@ No other usages of `require` will be affected - but if you previously encountere
 
   These will be the preferred way of interacting with the `net` standard library going forward, but none of the old functions have been removed or deprecated yet to allow users time to migrate.
 
-  In a future major version of Lune, direct functions such as `net.socket` will be removed in favor of their equivalent functions in submodules, such as `net.ws.connect`. Here is the full new list of functions:
+  In a future major version of Sol, direct functions such as `net.socket` will be removed in favor of their equivalent functions in submodules, such as `net.ws.connect`. Here is the full new list of functions:
   - `net.http.request`
   - `net.http.serve`
   - `net.tcp.connect`
   - `net.ws.connect`
 
-- Added a method `with_lib` to the `Runtime` struct in the `lune` crate, to allow registering custom libraries.
+- Added a method `with_lib` to the `Runtime` struct in the `sol` crate, to allow registering custom libraries.
 
 ### Changed
 
 - Updated to Luau version `0.682`
-- Upgraded to `mlua` version `0.11` - if you use any of the Lune crates as a dependency, you may also need to upgrade
+- Upgraded to `mlua` version `0.11` - if you use any of the Sol crates as a dependency, you may also need to upgrade
 
 ### Fixed
 
@@ -273,17 +273,17 @@ No other usages of `require` will be affected - but if you previously encountere
 
 ### Changed
 
-- `lune setup` now properly sets up a `.luaurc` file instead of using legacy VSCode-specific settings
+- `sol setup` now properly sets up a `.luaurc` file instead of using legacy VSCode-specific settings
 - `process.args` and `process.env` are now plain tables again - _not userdata_ - thank you to everyone who provided feedback on this and the usability issues!
 
 ### Fixed
 
 - Fixed invalid handling of http redirects in `net.request`
-- Fixed not being able to download binaries for cross-compiling with `lune build`
-- Fixed binary output when running `lune build` not being deterministic and sometimes truncating
-- Fixed `cargo install lune` failing due to a yanked dependency ([#323])
+- Fixed not being able to download binaries for cross-compiling with `sol build`
+- Fixed binary output when running `sol build` not being deterministic and sometimes truncating
+- Fixed `cargo install sol` failing due to a yanked dependency ([#323])
 
-[#323]: https://github.com/lune-org/lune/pull/323
+[#323]: https://github.com/sol-org/sol/pull/323
 
 ## `0.9.3` - May 6th, 2025
 
@@ -321,16 +321,16 @@ No other usages of `require` will be affected - but if you previously encountere
 
 - Fixed `net.serve` no longer serving requests if the returned `ServeHandle` is discarded ([#310])
 - Fixed `net.serve` having various performance issues ([#310])
-- Fixed Lune still running after cancelling a task such as `task.delay(5, ...)` and all tasks having completed
+- Fixed Sol still running after cancelling a task such as `task.delay(5, ...)` and all tasks having completed
 
-[#310]: https://github.com/lune-org/lune/pull/310
+[#310]: https://github.com/sol-org/sol/pull/310
 
 ## `0.9.0` - April 25th, 2025
 
-The next major version of Lune has finally been released!
+The next major version of Sol has finally been released!
 
 This release has been a long time coming, and many breaking changes have been made.
-If you are an existing Lune user upgrading to this version, you will **most likely** be affected.
+If you are an existing Sol user upgrading to this version, you will **most likely** be affected.
 The full list of breaking changes can be found on below.
 
 ### Breaking changes & additions
@@ -343,8 +343,8 @@ The full list of breaking changes can be found on below.
     to the file or directory `foo` _as a **sibling** of the init file_, but will now resolve to the file or directory `foo` _which is a sibling of the **parent directory** of the init file_.
     To require files inside of the same directory as the init file, the new `@self` alias must be used - like `require("@self/foo")`.
 
-- The main `lune run` subcommand will no longer sink flags passed to it - `lune run --` will now _literally_ pass the string `--` as the first
-  value in `process.args`, and `--` is no longer necessary to be able to pass flag arguments such as `--foo` and `-b` properly to your Lune programs.
+- The main `sol run` subcommand will no longer sink flags passed to it - `sol run --` will now _literally_ pass the string `--` as the first
+  value in `process.args`, and `--` is no longer necessary to be able to pass flag arguments such as `--foo` and `-b` properly to your Sol programs.
 
 - Two new process spawning functions - `process.create` and `process.exec` - replace the previous `process.spawn` API. ([#211])
 
@@ -360,7 +360,7 @@ The full list of breaking changes can be found on below.
   })
 
   -- Writing to stdin
-  child.stdin:write("Hello from Lune!")
+  child.stdin:write("Hello from Sol!")
 
   -- Reading partial data from stdout
   local data = child.stdout:read()
@@ -376,12 +376,12 @@ The full list of breaking changes can be found on below.
 - WebSocket methods in `net.socket` and `net.serve` now use standard Lua method calling convention and colon syntax.
   This means `socket.send(...)` is now `socket:send(...)`, `socket.close(...)` is now `socket:close(...)`, and so on.
 
-- Various changes have been made to the Lune Rust crates:
+- Various changes have been made to the Sol Rust crates:
   - `Runtime::run` now returns a more useful value instead of an `ExitCode` ([#178])
-  - All Lune standard library crates now export a `typedefs` function that returns the source code for the respective standard library module type definitions
-  - All Lune crates now depend on `mlua` version `0.10` or above
-  - Most Lune crates have been migrated to the `smol` and `async-*` ecosystem instead of `tokio`, with a full migration expected soon (this will not break public types)
-  - The `roblox` crate re-export has been removed from the main `lune` crate - please depend on `lune-roblox` crate directly instead
+  - All Sol standard library crates now export a `typedefs` function that returns the source code for the respective standard library module type definitions
+  - All Sol crates now depend on `mlua` version `0.10` or above
+  - Most Sol crates have been migrated to the `smol` and `async-*` ecosystem instead of `tokio`, with a full migration expected soon (this will not break public types)
+  - The `roblox` crate re-export has been removed from the main `sol` crate - please depend on `sol-roblox` crate directly instead
 
 ### Added
 
@@ -391,7 +391,7 @@ The full list of breaking changes can be found on below.
 - Added support for RFC 2822 dates in the `datetime` standard library using `fromRfc2822` ([#285]) - the `fromIsoDate`
   function has also been deprecated (not removed yet) and `fromRfc3339` should instead be preferred for any new work.
 - Added a `readLine` function to the `stdio` standard library for reading line-by-line from stdin.
-- Added a way to disable JIT by setting the `LUNE_LUAU_JIT` environment variable to `false` before running Lune.
+- Added a way to disable JIT by setting the `SOL_LUAU_JIT` environment variable to `false` before running Sol.
 - Added `process.endianness` constant ([#267])
 
 ### Changed
@@ -407,17 +407,17 @@ The full list of breaking changes can be found on below.
 - Fixed `task.wait` and `task.delay` not being guaranteed to yield when duration is set to zero or very small values
 - Fixed `__tostring` metamethods sometimes not being respected in `print` and `stdio.format` calls
 
-[#178]: https://github.com/lune-org/lune/pull/178
-[#211]: https://github.com/lune-org/lune/pull/211
-[#248]: https://github.com/lune-org/lune/pull/248
-[#250]: https://github.com/lune-org/lune/pull/250
-[#265]: https://github.com/lune-org/lune/pull/265
-[#267]: https://github.com/lune-org/lune/pull/267
-[#284]: https://github.com/lune-org/lune/pull/284
-[#285]: https://github.com/lune-org/lune/pull/285
-[#288]: https://github.com/lune-org/lune/pull/288
-[#305]: https://github.com/lune-org/lune/pull/305
-[#306]: https://github.com/lune-org/lune/pull/306
+[#178]: https://github.com/sol-org/sol/pull/178
+[#211]: https://github.com/sol-org/sol/pull/211
+[#248]: https://github.com/sol-org/sol/pull/248
+[#250]: https://github.com/sol-org/sol/pull/250
+[#265]: https://github.com/sol-org/sol/pull/265
+[#267]: https://github.com/sol-org/sol/pull/267
+[#284]: https://github.com/sol-org/sol/pull/284
+[#285]: https://github.com/sol-org/sol/pull/285
+[#288]: https://github.com/sol-org/sol/pull/288
+[#305]: https://github.com/sol-org/sol/pull/305
+[#306]: https://github.com/sol-org/sol/pull/306
 
 ## `0.8.9` - October 7th, 2024
 
@@ -431,7 +431,7 @@ The full list of breaking changes can be found on below.
 
 - Fixed errors when deserializing `Lighting.AttributesSerialize` by updating `rbx-dom` dependencies ([#245])
 
-[#245]: https://github.com/lune-org/lune/pull/245
+[#245]: https://github.com/sol-org/sol/pull/245
 
 ## `0.8.7` - August 10th, 2024
 
@@ -450,9 +450,9 @@ The full list of breaking changes can be found on below.
 - Fixed `fs.readDir` with trailing forward-slash on Windows ([#220])
 - Fixed `__type` and `__tostring` metamethods not always being respected when formatting tables
 
-[#220]: https://github.com/lune-org/lune/pull/220
-[#224]: https://github.com/lune-org/lune/pull/224
-[#228]: https://github.com/lune-org/lune/pull/228
+[#220]: https://github.com/sol-org/sol/pull/220
+[#224]: https://github.com/sol-org/sol/pull/224
+[#228]: https://github.com/sol-org/sol/pull/228
 
 ## `0.8.6` - June 23rd, 2024
 
@@ -482,20 +482,20 @@ The full list of breaking changes can be found on below.
   Check the documentation for the `luau` standard library for more information.
 
 - Implemented support for floor division operator / `__idiv` for the `Vector2` and `Vector3` types in the `roblox` standard library ([#196])
-- Fixed the `_VERSION` global containing an incorrect Lune version string.
+- Fixed the `_VERSION` global containing an incorrect Sol version string.
 
 ### Changed
 
 - Sandboxing and codegen in the Luau VM is now fully enabled, resulting in up to 2x or faster code execution.
-  This should not result in any behavior differences in Lune, but if it does, please open an issue.
+  This should not result in any behavior differences in Sol, but if it does, please open an issue.
 - Improved formatting of custom error objects (such as when `fs.readFile` returns an error) when printed or formatted using `stdio.format`.
 
 ### Fixed
 
 - Fixed `__type` and `__tostring` metamethods on userdatas and tables not being respected when printed or formatted using `stdio.format`.
 
-[#193]: https://github.com/lune-org/lune/pull/193
-[#196]: https://github.com/lune-org/lune/pull/196
+[#193]: https://github.com/sol-org/sol/pull/193
+[#196]: https://github.com/sol-org/sol/pull/196
 
 ## `0.8.5` - June 1st, 2024
 
@@ -550,27 +550,27 @@ The full list of breaking changes can be found on below.
   an additional `target` argument to the `build` subcommand:
 
   ```sh
-  lune build my-file.luau --output my-bin --target windows-x86_64
+  sol build my-file.luau --output my-bin --target windows-x86_64
   ```
 
   Currently supported targets are the same as the ones included with each
-  release of Lune on GitHub. Check releases for a full list of targets.
+  release of Sol on GitHub. Check releases for a full list of targets.
 
-- Added `stdio.readToEnd()` for reading the entire stdin passed to Lune
+- Added `stdio.readToEnd()` for reading the entire stdin passed to Sol
 
 ### Changed
 
 - Split the repository into modular crates instead of a monolith. ([#188])
 
-  If you previously depended on Lune as a crate, nothing about it has changed for version `0.8.4`, but now each individual sub-crate has also been published and is available for use:
-  - `lune` (old)
-  - `lune-utils`
-  - `lune-roblox`
-  - `lune-std-*` for every builtin library
+  If you previously depended on Sol as a crate, nothing about it has changed for version `0.8.4`, but now each individual sub-crate has also been published and is available for use:
+  - `sol` (old)
+  - `sol-utils`
+  - `sol-roblox`
+  - `sol-std-*` for every builtin library
 
-  When depending on the main `lune` crate, each builtin library also has a feature flag that can be toggled in the format `std-*`.
+  When depending on the main `sol` crate, each builtin library also has a feature flag that can be toggled in the format `std-*`.
 
-  In general, this should mean that it is now much easier to make your own Lune builtin, publish your own flavor of a Lune CLI, or take advantage of all the work that has been done for Lune as a runtime when making your own Rust programs.
+  In general, this should mean that it is now much easier to make your own Sol builtin, publish your own flavor of a Sol CLI, or take advantage of all the work that has been done for Sol as a runtime when making your own Rust programs.
 
 - Changed the `User-Agent` header in `net.request` to be more descriptive ([#186])
 - Updated to Luau version `0.622`.
@@ -582,11 +582,11 @@ The full list of breaking changes can be found on below.
 - Fixed `net.serve` no longer accepting ipv6 addresses
 - Fixed headers in `net.serve` being raw bytes instead of strings
 
-[#148]: https://github.com/lune-org/lune/pull/148
-[#162]: https://github.com/lune-org/lune/pull/162
-[#183]: https://github.com/lune-org/lune/pull/183
-[#186]: https://github.com/lune-org/lune/pull/186
-[#188]: https://github.com/lune-org/lune/pull/188
+[#148]: https://github.com/sol-org/sol/pull/148
+[#162]: https://github.com/sol-org/sol/pull/162
+[#183]: https://github.com/sol-org/sol/pull/183
+[#186]: https://github.com/sol-org/sol/pull/186
+[#188]: https://github.com/sol-org/sol/pull/188
 
 ## `0.8.3` - April 15th, 2024
 
@@ -598,11 +598,11 @@ The full list of breaking changes can be found on below.
 - Fixed `itertools` dependency being marked optional even though it is mandatory ([#176])
 - Fixed test cases for the `net` built-in library on Windows ([#177])
 
-[#168]: https://github.com/lune-org/lune/pull/168
-[#171]: https://github.com/lune-org/lune/pull/171
-[#173]: https://github.com/lune-org/lune/pull/173
-[#176]: https://github.com/lune-org/lune/pull/176
-[#177]: https://github.com/lune-org/lune/pull/177
+[#168]: https://github.com/sol-org/sol/pull/168
+[#171]: https://github.com/sol-org/sol/pull/171
+[#173]: https://github.com/sol-org/sol/pull/173
+[#176]: https://github.com/sol-org/sol/pull/176
+[#177]: https://github.com/sol-org/sol/pull/177
 
 ## `0.8.2` - March 12th, 2024
 
@@ -610,7 +610,7 @@ The full list of breaking changes can be found on below.
 
 - Fixed REPL panicking after the first evaluation / run.
 - Fixed globals reloading on each run in the REPL, causing unnecessary slowdowns.
-- Fixed `net.serve` requests no longer being plain tables in Lune `0.8.1`, breaking usage of things such as `table.clone`.
+- Fixed `net.serve` requests no longer being plain tables in Sol `0.8.1`, breaking usage of things such as `table.clone`.
 
 ## `0.8.1` - March 11th, 2024
 
@@ -621,7 +621,7 @@ The full list of breaking changes can be found on below.
 ### Changed
 
 - Update to Luau version `0.616`.
-- Major performance improvements when using a large amount of threads / asynchronous Lune APIs. ([#165])
+- Major performance improvements when using a large amount of threads / asynchronous Sol APIs. ([#165])
 - Minor performance improvements and less overhead for `net.serve` and `net.socket`. ([#165])
 
 ### Fixed
@@ -631,29 +631,29 @@ The full list of breaking changes can be found on below.
 - Fixed not being able to yield in `net.serve` handlers without blocking other requests. ([#165])
 - Fixed various scheduler issues / panics. ([#165])
 
-[#142]: https://github.com/lune-org/lune/pull/142
-[#155]: https://github.com/lune-org/lune/pull/155
-[#158]: https://github.com/lune-org/lune/pull/158
-[#165]: https://github.com/lune-org/lune/pull/165
+[#142]: https://github.com/sol-org/sol/pull/142
+[#155]: https://github.com/sol-org/sol/pull/155
+[#158]: https://github.com/sol-org/sol/pull/158
+[#165]: https://github.com/sol-org/sol/pull/165
 
 ## `0.8.0` - January 14th, 2024
 
 ### Breaking Changes
 
-- The Lune CLI now uses subcommands instead of flag options: <br/>
-  - `lune script_name arg1 arg2 arg3` -> `lune run script_name arg1 arg2 arg3`
-  - `lune --list` -> `lune list`
-  - `lune --setup` -> `lune setup`
+- The Sol CLI now uses subcommands instead of flag options: <br/>
+  - `sol script_name arg1 arg2 arg3` -> `sol run script_name arg1 arg2 arg3`
+  - `sol --list` -> `sol list`
+  - `sol --setup` -> `sol setup`
 
   This unfortunately hurts ergonomics for quickly running scripts but is a necessary change to allow us to add more commands, such as the new `build` subcommand.
 
 - The `createdAt`, `modifiedAt`, and `accessedAt` properties returned from `fs.metadata` are now `DateTime` values instead of numbers.
 
-- The `Lune` struct has been renamed to `Runtime` in the Lune rust crate.
+- The `Sol` struct has been renamed to `Runtime` in the Sol rust crate.
 
 ### Added
 
-- Added support for compiling single Lune scripts into standalone executables! ([#140])
+- Added support for compiling single Sol scripts into standalone executables! ([#140])
 
   Example usage:
 
@@ -663,7 +663,7 @@ The full list of breaking changes can be found on below.
   ```
 
   ```sh
-  > lune build my_cool_script.luau
+  > sol build my_cool_script.luau
   # Creates `my_cool_script.exe` (Windows) or `my_cool_script` (macOS / Linux)
   ```
 
@@ -673,7 +673,7 @@ The full list of breaking changes can be found on below.
   > "Hello, standalone!"
   ```
 
-  To compile scripts that use `require` and reference multiple files, a bundler such as [darklua](https://github.com/seaofvoices/darklua) should preferrably be used. You may also distribute files alongside the standalone binary, they will still be able to be `require`-d. This limitation will be lifted in the future and Lune will automatically bundle any referenced scripts.
+  To compile scripts that use `require` and reference multiple files, a bundler such as [darklua](https://github.com/seaofvoices/darklua) should preferrably be used. You may also distribute files alongside the standalone binary, they will still be able to be `require`-d. This limitation will be lifted in the future and Sol will automatically bundle any referenced scripts.
 
 - Added support for path aliases using `.luaurc` config files!
 
@@ -726,7 +726,7 @@ The full list of breaking changes can be found on below.
     })
     ```
 
-[#140]: https://github.com/lune-org/lune/pull/140
+[#140]: https://github.com/sol-org/sol/pull/140
 
 ### Changed
 
@@ -737,7 +737,7 @@ The full list of breaking changes can be found on below.
 - Fixed the `print` and `warn` global functions yielding the thread, preventing them from being used in places such as the callback to `table.sort`.
 - Fixed the `overwrite` option for `fs.move` not correctly removing existing files / directories. ([#133])
 
-[#133]: https://github.com/lune-org/lune/pull/133
+[#133]: https://github.com/sol-org/sol/pull/133
 
 ## `0.7.11` - October 29th, 2023
 
@@ -763,7 +763,7 @@ The full list of breaking changes can be found on below.
 
 ### Added
 
-- Added `implementProperty` and `implementMethod` to the `roblox` built-in library to fill in missing functionality that Lune does not aim to implement itself.
+- Added `implementProperty` and `implementMethod` to the `roblox` built-in library to fill in missing functionality that Sol does not aim to implement itself.
 
   Example usage:
 
@@ -842,46 +842,46 @@ The full list of breaking changes can be found on below.
 
 ### Fixed
 
-- Fixed the `process` built-in library not loading correctly when using Lune in REPL mode.
-- Fixed list subcommand not listing global scripts without a local `.lune` / `lune` directory present.
+- Fixed the `process` built-in library not loading correctly when using Sol in REPL mode.
+- Fixed list subcommand not listing global scripts without a local `.sol` / `sol` directory present.
 - Fixed `net.serve` stopping when the returned `ServeHandle` is garbage collected.
 - Fixed missing trailing newline when using the `warn` global.
 - Fixed constructor for `CFrame` in the `roblox` built-in library not parsing the 12-arg overload correctly. ([#102])
 - Fixed various functions for `CFrame` in the `roblox` built-in library being incorrect, specifically row-column ordering and some flipped signs. ([#103])
 - Fixed cross-service Instance references disappearing when using the `roblox` built-in library ([#117])
 
-[#85]: https://github.com/lune-org/lune/pull/85
-[#93]: https://github.com/lune-org/lune/pull/93
-[#94]: https://github.com/lune-org/lune/pull/94
-[#102]: https://github.com/lune-org/lune/pull/102
-[#103]: https://github.com/lune-org/lune/pull/103
-[#106]: https://github.com/lune-org/lune/pull/106
-[#117]: https://github.com/lune-org/lune/pull/117
+[#85]: https://github.com/sol-org/sol/pull/85
+[#93]: https://github.com/sol-org/sol/pull/93
+[#94]: https://github.com/sol-org/sol/pull/94
+[#102]: https://github.com/sol-org/sol/pull/102
+[#103]: https://github.com/sol-org/sol/pull/103
+[#106]: https://github.com/sol-org/sol/pull/106
+[#117]: https://github.com/sol-org/sol/pull/117
 
 ## `0.7.7` - August 23rd, 2023
 
 ### Added
 
-- Added a [REPL](https://en.wikipedia.org/wiki/Read–eval–print_loop) to Lune. ([#83])
+- Added a [REPL](https://en.wikipedia.org/wiki/Read–eval–print_loop) to Sol. ([#83])
 
-  This allows you to run scripts within Lune without writing files!
+  This allows you to run scripts within Sol without writing files!
 
   Example usage, inside your favorite terminal:
 
   ```bash
-  # 1. Run the Lune executable, without any arguments
-  lune
+  # 1. Run the Sol executable, without any arguments
+  sol
 
-  # 2. You will be shown the current Lune version and a blank prompt arrow:
-  Lune v0.7.7
+  # 2. You will be shown the current Sol version and a blank prompt arrow:
+  Sol v0.7.7
   >
 
   # 3. Start typing, and hit enter when you want to run your script!
   #    Your script will run until completion and output things along the way.
   > print(2 + 3)
   5
-  > print("Hello, lune changelog!")
-  Hello, lune changelog!
+  > print("Hello, sol changelog!")
+  Hello, sol changelog!
 
   # 4. You can also set variables that will get preserved between runs.
   #    Note that local variables do not get preserved here.
@@ -916,7 +916,7 @@ The full list of breaking changes can be found on below.
 ### Changed
 
 - Update to Luau version `0.591`.
-- Lune's internal task scheduler and `require` functionality has been completely rewritten. <br/>
+- Sol's internal task scheduler and `require` functionality has been completely rewritten. <br/>
   The new scheduler is much more stable, conforms to a larger test suite, and has a few additional benefits:
   - Built-in libraries are now lazily loaded, meaning nothing gets allocated until the built-in library gets loaded using `require("@sol/builtin-name")`. This also improves startup times slightly.
   - Spawned processes using `process.spawn` now run on different thread(s), freeing up resources for the main thread where luau runs.
@@ -930,13 +930,13 @@ The full list of breaking changes can be found on below.
 - Fixed not being able to pass arguments to the thread using `coroutine.resume`. ([#86])
 - Fixed a large number of long-standing issues, from the task scheduler rewrite:
   - Fixed `require` hanging indefinitely when the module being require-d uses an async function in its main body.
-  - Fixed background tasks (such as `net.serve`) not keeping Lune alive even if there are no lua threads to run.
+  - Fixed background tasks (such as `net.serve`) not keeping Sol alive even if there are no lua threads to run.
   - Fixed spurious panics and error messages such as `Tried to resume next queued future but none are queued`.
   - Fixed not being able to catch non-string errors properly, errors were accidentally being wrapped in an opaque `userdata` type.
 
-[#82]: https://github.com/lune-org/lune/pull/82
-[#83]: https://github.com/lune-org/lune/pull/83
-[#86]: https://github.com/lune-org/lune/pull/86
+[#82]: https://github.com/sol-org/sol/pull/82
+[#83]: https://github.com/sol-org/sol/pull/83
+[#86]: https://github.com/sol-org/sol/pull/86
 
 ## `0.7.6` - August 9th, 2023
 
@@ -948,7 +948,7 @@ The full list of breaking changes can be found on below.
 
 ### Fixed
 
-- Fixed publishing of the Lune library to `crates.io`
+- Fixed publishing of the Sol library to `crates.io`
 - Fixed `serde.decode` deserializing `null` values as `userdata` instead of `nil`.
 - Fixed not being able to require files with multiple extensions, eg. `module.spec.luau` was not require-able using `require("module.spec")`.
 - Fixed instances and `roblox` built-in library APIs erroring when used asynchronously/concurrently.
@@ -957,8 +957,8 @@ The full list of breaking changes can be found on below.
 
 ### Added
 
-- Lune now has a new documentation site! </br>
-  This addresses new APIs from version `0.7.0` not being available on the docs site, brings much improved searching functionality, and will help us keep documentation more up-to-date going forward with a more automated process. You can check out the new site at [lune-org.github.io](https://lune-org.github.io/docs).
+- Sol now has a new documentation site! </br>
+  This addresses new APIs from version `0.7.0` not being available on the docs site, brings much improved searching functionality, and will help us keep documentation more up-to-date going forward with a more automated process. You can check out the new site at [sol-org.github.io](https://sol-org.github.io/docs).
 
 - Added `fs.copy` to recursively copy files and directories.
 
@@ -1026,14 +1026,14 @@ The full list of breaking changes can be found on below.
 
 ### Fixed
 
-- Fixed publishing of Lune to crates.io by migrating away from a monorepo.
+- Fixed publishing of Sol to crates.io by migrating away from a monorepo.
 - Fixed crashes when writing a very deeply nested `Instance` to a file. ([#62])
 - Fixed not being able to read & write to WebSocket objects at the same time. ([#68])
 - Fixed tab character at the start of a script causing it not to parse correctly. ([#72])
 
-[#62]: https://github.com/lune-org/lune/pull/62
-[#68]: https://github.com/lune-org/lune/pull/66
-[#72]: https://github.com/lune-org/lune/pull/72
+[#62]: https://github.com/sol-org/sol/pull/62
+[#68]: https://github.com/sol-org/sol/pull/66
+[#72]: https://github.com/sol-org/sol/pull/72
 
 ## `0.7.4` - July 7th, 2023
 
@@ -1049,9 +1049,9 @@ The full list of breaking changes can be found on below.
 
 ### Changed
 
-- When using `roblox.serializeModel`, Lune will no longer keep internal unique ids. <br/>
-  This is consistent with what Roblox does and prevents Lune from always generating a new and unique file. <br/>
-  This previously caused unnecessary diffs when using git or other kinds of source control. ([Relevant issue](https://github.com/lune-org/lune/issues/61))
+- When using `roblox.serializeModel`, Sol will no longer keep internal unique ids. <br/>
+  This is consistent with what Roblox does and prevents Sol from always generating a new and unique file. <br/>
+  This previously caused unnecessary diffs when using git or other kinds of source control. ([Relevant issue](https://github.com/sol-org/sol/issues/61))
 
 ## `0.7.2` - June 28th, 2023
 
@@ -1062,7 +1062,7 @@ The full list of breaking changes can be found on below.
 
 ### Changed
 
-- The `lune --setup` command is now much more user-friendly.
+- The `sol --setup` command is now much more user-friendly.
 - Update to Luau version `0.581`
 
 ## `0.7.1` - June 17th, 2023
@@ -1076,7 +1076,7 @@ The full list of breaking changes can be found on below.
 - Fixed `closeCode` erroring when being accessed on websockets. ([#57])
 - Fixed issues with `UniqueId` when using the `roblox` builtin by downgrading `rbx-dom`.
 
-[#57]: https://github.com/lune-org/lune/pull/57
+[#57]: https://github.com/sol-org/sol/pull/57
 
 ## `0.7.0` - June 12th, 2023
 
@@ -1120,11 +1120,11 @@ The full list of breaking changes can be found on below.
 
 - Added support for finding scripts in the current home directory.
   This means that if you have a script called `script-name.luau`, you can place it in the following location:
-  - `C:\Users\YourName\.lune\script-name.luau` (Windows)
-  - `/Users/YourName/.lune/script-name.luau` (macOS)
-  - `/home/YourName/.lune/script-name.luau` (Linux)
+  - `C:\Users\YourName\.sol\script-name.luau` (Windows)
+  - `/Users/YourName/.sol/script-name.luau` (macOS)
+  - `/home/YourName/.sol/script-name.luau` (Linux)
 
-  And then run it using `lune script-name` from any directory you are currently in.
+  And then run it using `sol script-name` from any directory you are currently in.
 
 - Added several new instance methods in the `roblox` builtin library:
   - [`Instance:AddTag`](https://create.roblox.com/docs/reference/engine/classes/Instance#AddTag)
@@ -1143,21 +1143,21 @@ The full list of breaking changes can be found on below.
 - Fixed `stdio.write` and `stdio.ewrite` not being flushed and causing output to be interleaved. ([#47])
 - Fixed `typeof` returning `userdata` for roblox types such as `Instance`, `Vector3`, ...
 
-[#47]: https://github.com/lune-org/lune/pull/47
+[#47]: https://github.com/sol-org/sol/pull/47
 
 ## `0.6.7` - May 14th, 2023
 
 ### Added
 
-- Replaced all of the separate typedef & documentation generation commands with a unified `lune --setup` command.
+- Replaced all of the separate typedef & documentation generation commands with a unified `sol --setup` command.
 
   This command will generate type definition files for all of the builtins and will work with the new `require("@sol/...")` syntax. Note that this also means that there is no longer any way to generate type definitions for globals - this is because they will be removed in the next major release in favor of the beforementioned syntax.
 
 - New releases now include prebuilt binaries for arm64 / aarch64! <br />
   These new binaries will have names with the following format:
-  - `lune-windows-0.6.7-aarch64.exe`
-  - `lune-linux-0.6.7-aarch64`
-  - `lune-macos-0.6.7-aarch64`
+  - `sol-windows-0.6.7-aarch64.exe`
+  - `sol-linux-0.6.7-aarch64`
+  - `sol-macos-0.6.7-aarch64`
 - Added global types to documentation site
 
 ## `0.6.6` - April 30th, 2023
@@ -1168,12 +1168,12 @@ The full list of breaking changes can be found on below.
 
 ### Changed
 
-- The `_VERSION` global now follows a consistent format `Lune x.y.z+luau` to allow libraries to check against it for version requirements.
+- The `_VERSION` global now follows a consistent format `Sol x.y.z+luau` to allow libraries to check against it for version requirements.
 
   Examples:
-  - `Lune 0.0.0+0`
-  - `Lune 1.0.0+500`
-  - `Lune 0.11.22+9999`
+  - `Sol 0.0.0+0`
+  - `Sol 1.0.0+500`
+  - `Sol 0.11.22+9999`
 
 - Updated to Luau version `0.573`
 - Updated `rbx-dom` to support reading and writing `Font` datatypes
@@ -1212,7 +1212,7 @@ The full list of breaking changes can be found on below.
 ### Added
 
 - Added support for instance tags & `CollectionService` in the `roblox` built-in. <br />
-  Currently implemented methods are listed on the [docs site](https://lune-org.github.io/docs/roblox/4-api-status).
+  Currently implemented methods are listed on the [docs site](https://sol-org.github.io/docs/roblox/4-api-status).
 
 ### Fixed
 
@@ -1249,8 +1249,8 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 - Added a `roblox` built-in
 
-  If you're familiar with [Remodel](https://github.com/rojo-rbx/remodel), this new built-in contains more or less the same APIs, integrated into Lune. <br />
-  There are just too many new APIs to list in this changelog, so head over to the [docs sit](https://lune-org.github.io/docs/roblox/1-introduction) to learn more!
+  If you're familiar with [Remodel](https://github.com/rojo-rbx/remodel), this new built-in contains more or less the same APIs, integrated into Sol. <br />
+  There are just too many new APIs to list in this changelog, so head over to the [docs sit](https://sol-org.github.io/docs/roblox/1-introduction) to learn more!
 
 - Added a `serde` built-in
 
@@ -1263,7 +1263,7 @@ This release adds some new features and fixes for the `roblox` built-in.
   - Requiring a script is now completely asynchronous and will not block lua threads other than the caller.
   - Requiring a script will no longer error when using async APIs in the main body of the required script.
 
-  All new built-ins will be added using this syntax and new built-ins will no longer be available in the global scope, and current globals will stay available as globals until proper editor and LSP support is available to ensure Lune users have a good development experience. This is the first step towards moving away from adding each library as a global, and allowing Lune to have more built-in libraries in general.
+  All new built-ins will be added using this syntax and new built-ins will no longer be available in the global scope, and current globals will stay available as globals until proper editor and LSP support is available to ensure Sol users have a good development experience. This is the first step towards moving away from adding each library as a global, and allowing Sol to have more built-in libraries in general.
 
   Behavior otherwise stays the same, and requires are still relative to file unless the special `@` prefix is used.
 
@@ -1285,7 +1285,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 - Added support for shebangs at the top of a script, meaning scripts such as this one will now run without throwing a syntax error:
 
   ```lua
-  #!/usr/bin/env lune
+  #!/usr/bin/env sol
 
   print("Hello, world!")
   ```
@@ -1308,7 +1308,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 ### Fixed
 
-- Fixed the CLI being a bit too picky about file names when trying to run files in `lune` or `.lune` directories
+- Fixed the CLI being a bit too picky about file names when trying to run files in `sol` or `.sol` directories
 - Fixed documentation misses from large changes made in version `0.5.0`
 
 ## `0.5.4` - March 7th, 2023
@@ -1333,7 +1333,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 ### Fixed
 
-- Fixed `lune --generate-selene-types` generating an invalid Selene definitions file
+- Fixed `sol --generate-selene-types` generating an invalid Selene definitions file
 - Fixed type definition parsing issues on Windows
 
 ## `0.5.2` - February 26th, 2023
@@ -1350,7 +1350,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 
   **_WARNING: Unstable API_**
 
-  _This API is unstable and may change or be removed in the next major version of Lune. The purpose of making a new release with these functions is to gather feedback from the community, and potentially replace the JSON-specific encoding and decoding utilities._
+  _This API is unstable and may change or be removed in the next major version of Sol. The purpose of making a new release with these functions is to gather feedback from the community, and potentially replace the JSON-specific encoding and decoding utilities._
 
   Example usage:
 
@@ -1381,15 +1381,15 @@ This release adds some new features and fixes for the `roblox` built-in.
 - Added support for `query` in `net.request` parameters, which enables usage of query parameters in URLs without having to manually URL encode values.
 - Added a new function `fs.move` to move / rename a file or directory from one path to another.
 - Implemented a new task scheduler which resolves several long-standing issues:
-  - Issues with yielding across the C-call/metamethod boundary no longer occur when calling certain async APIs that Lune provides.
+  - Issues with yielding across the C-call/metamethod boundary no longer occur when calling certain async APIs that Sol provides.
   - Ordering of interleaved calls to `task.spawn/task.defer` is now completely deterministic, deferring is now guaranteed to run last even in these cases.
   - The minimum wait time possible when using `task.wait` and minimum delay time using `task.delay` are now much smaller, and only limited by the underlying OS implementation. For most systems this means `task.wait` and `task.delay` are now accurate down to about 5 milliseconds or less.
 
 ### Changed
 
-- Type definitions are now bundled as part of the Lune executable, meaning they no longer need to be downloaded.
-  - `lune --generate-selene-types` will generate the Selene type definitions file, replacing `lune --download-selene-types`
-  - `lune --generate-luau-types` will generate the Luau type definitions file, replacing `lune --download-luau-types`
+- Type definitions are now bundled as part of the Sol executable, meaning they no longer need to be downloaded.
+  - `sol --generate-selene-types` will generate the Selene type definitions file, replacing `sol --download-selene-types`
+  - `sol --generate-luau-types` will generate the Luau type definitions file, replacing `sol --download-luau-types`
 - Improved accuracy of Selene type definitions, strongly typed arrays are now used where possible
 - Improved error handling and messages for `net.serve`
 - Improved error handling and messages for `stdio.prompt`
@@ -1484,7 +1484,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 - `NetRequest` query parameters value has been changed to be a table of key-value pairs similar to `process.env`.
   If any query parameter is specified more than once in the request url, the value chosen will be the last one that was specified.
 - The internal http client for `net.request` now reuses headers and connections for more efficient requests.
-- Refactored the Lune rust crate to be much more user-friendly and documented all of the public functions.
+- Refactored the Sol rust crate to be much more user-friendly and documented all of the public functions.
 
 ### Fixed
 
@@ -1586,7 +1586,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 ### Added
 
-- Added full documentation for all global APIs provided by Lune! This includes over 200 lines of pure documentation about behavior & error cases for all of the current 35 constants & functions. Check the [README](/README.md) to find out how to enable documentation in your editor.
+- Added full documentation for all global APIs provided by Sol! This includes over 200 lines of pure documentation about behavior & error cases for all of the current 35 constants & functions. Check the [README](/README.md) to find out how to enable documentation in your editor.
 
 - Added a third argument `options` for `process.spawn`:
   - `cwd` - The current working directory for the process
@@ -1594,19 +1594,19 @@ This release adds some new features and fixes for the `roblox` built-in.
   - `shell` - Whether to run in a shell or not - set to `true` to run using the default shell, or a string to run using a specific shell
   - `stdio` - How to treat output and error streams from the child process - set to `"inherit"` to pass output and error streams to the current process
 
-- Added `process.cwd`, the path to the current working directory in which the Lune script is running
+- Added `process.cwd`, the path to the current working directory in which the Sol script is running
 
 ## `0.1.3` - January 25th, 2023
 
 ### Added
 
-- Added a `--list` subcommand to list scripts found in the `lune` or `.lune` directory.
+- Added a `--list` subcommand to list scripts found in the `sol` or `.sol` directory.
 
 ## `0.1.2` - January 24th, 2023
 
 ### Added
 
-- Added automatic publishing of the Lune library to [crates.io](https://crates.io/crates/lune)
+- Added automatic publishing of the Sol library to [crates.io](https://crates.io/crates/sol)
 
 ### Fixed
 
@@ -1649,7 +1649,7 @@ This release adds some new features and fixes for the `roblox` built-in.
   With all that said, everything else should be stable!
   - Mixing and matching the `coroutine` library with `task` works in all cases
   - `process.exit()` will stop all spawned / delayed / deferred threads and exit the process
-  - Lune is guaranteed to keep running until there are no longer any waiting threads
+  - Sol is guaranteed to keep running until there are no longer any waiting threads
 
   If any of the abovementioned things do not work as expected, it is a bug, please file an issue!
 
@@ -1661,8 +1661,8 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 ### Added
 
-- Added full test suites for all Lune globals to ensure correct behavior
-- Added library version of Lune that can be used from other Rust projects
+- Added full test suites for all Sol globals to ensure correct behavior
+- Added library version of Sol that can be used from other Rust projects
 
 ### Changed
 
@@ -1679,7 +1679,7 @@ This release adds some new features and fixes for the `roblox` built-in.
 
 ### Added
 
-- Added `process.args` for inspecting values given to Lune when running (read only)
+- Added `process.args` for inspecting values given to Sol when running (read only)
 - Added `process.env` which is a plain table where you can get & set environment variables
 
 ### Changed
@@ -1765,10 +1765,10 @@ This release adds some new features and fixes for the `roblox` built-in.
   ```
 
 - Added CLI parameters for downloading type definitions:
-  - `lune --download-selene-types` to download Selene types to the current directory
-  - `lune --download-luau-types` to download Luau types to the current directory
+  - `sol --download-selene-types` to download Selene types to the current directory
+  - `sol --download-luau-types` to download Luau types to the current directory
 
-  These files will be downloaded as `lune.yml` and `luneTypes.d.luau`
+  These files will be downloaded as `sol.yml` and `solTypes.d.luau`
   respectively and are also available in each release on GitHub.
 
 ## `0.0.1` - January 18th, 2023

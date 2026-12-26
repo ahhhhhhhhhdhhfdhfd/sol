@@ -51,7 +51,9 @@ print("Reading current environment 🔎")
 
 -- Environment variables can be read directly
 assert(process.env.PATH ~= nil, "Missing PATH")
-assert(process.env.PWD ~= nil, "Missing PWD")
+assert(process.cwd ~= nil and process.cwd ~= "", "Missing cwd")
+print("Current working directory:", process.cwd)
+print("Operating system:", process.os)
 
 -- And they can also be accessed using Luau's generalized iteration (but not pairs())
 for key, value in process.env do
@@ -78,7 +80,7 @@ task.delay(5, function()
 	task.wait(1)
 	print("Hello again!")
 	task.wait(1)
-	print("Goodbye again! 🌙")
+	print("Goodbye again! ☀️")
 end)
 
 --[[
@@ -126,32 +128,26 @@ end
 
 	Call out to another program / executable
 
-	You can also get creative and combine this with example #6 to spawn several programs at the same time!
+	You can also get creative and combine this with example #4 to spawn several programs at the same time!
 ]]
 
 print("Sending 4 pings to google 🌏")
-local result = process.exec("ping", {
-	"google.com",
-	"-c 4",
-})
+local pingArgs = if process.os == "windows"
+	then { "-n", "4", "google.com" }
+	else { "-c", "4", "google.com" }
+local result = process.exec("ping", pingArgs)
 
 --[[
 	EXAMPLE #7
 
 	Using the result of a spawned process, exiting the process
 
-	This looks scary with lots of weird symbols, but, it's just some Lua-style pattern matching
-	to parse the lines of "min/avg/max/stddev = W/X/Y/Z ms" that the ping program outputs to us
+	The output format differs between operating systems, so it is printed as returned.
 ]]
 
 if result.ok then
 	assert(#result.stdout > 0, "Result output was empty")
-	local min, avg, max, stddev =
-		string.match(result.stdout, "min/avg/max/stddev = ([%d%.]+)/([%d%.]+)/([%d%.]+)/([%d%.]+) ms")
-	print(string.format("Minimum ping time: %.3fms", assert(tonumber(min))))
-	print(string.format("Maximum ping time: %.3fms", assert(tonumber(max))))
-	print(string.format("Average ping time: %.3fms", assert(tonumber(avg))))
-	print(string.format("Standard deviation: %.3fms", assert(tonumber(stddev))))
+	print(result.stdout)
 else
 	print("Failed to send ping to google!")
 	print(result.stderr)
@@ -227,4 +223,4 @@ print(stdio.color("blue") .. string.rep("—", 22) .. stdio.color("reset"))
 	Saying goodbye 😔
 ]]
 
-print("Goodbye, sol! 🌙")
+print("Goodbye, sol! ☀️")

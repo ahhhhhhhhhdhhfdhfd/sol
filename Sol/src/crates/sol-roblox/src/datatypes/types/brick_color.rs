@@ -83,7 +83,9 @@ impl LuaExportsTable for BrickColor {
         let mut builder = TableBuilder::new(lua)?
             .with_function("new", brick_color_new)?
             .with_function("palette", brick_color_palette)?
-            .with_function("random", brick_color_random)?;
+            .with_function("random", brick_color_random)?
+            // `Random` is the deprecated capitalised alias Roblox still ships.
+            .with_function("Random", brick_color_random)?;
 
         for (name, number) in BRICK_COLOR_CONSTRUCTORS {
             let f = |_: &Lua, ()| Ok(color_from_number(*number));

@@ -8,9 +8,9 @@ use std::{
 use async_channel::{Receiver, Sender};
 use async_fs::read as read_file;
 
-use sol_utils::path::constants::FILE_CHUNK_PREFIX;
 use mlua::prelude::*;
 use mlua_luau_scheduler::LuaSchedulerExt;
+use sol_utils::path::constants::FILE_CHUNK_PREFIX;
 
 type RequireResult = LuaResult<LuaMultiValue>;
 type RequireResultSender = Sender<RequireResult>;
@@ -94,6 +94,7 @@ impl RequireLoader {
 
                     let chunk_name = format!("{FILE_CHUNK_PREFIX}{}", relative_path.display());
                     let chunk_bytes = read_file(&absolute_path).await?;
+                    let source = sol_utils::script_source(&chunk_bytes);
 
                     // Big source modules go through the disk bytecode cache:
                     // a repeat require in a fresh runtime skips parse + compile.
@@ -101,11 +102,11 @@ impl RequireLoader {
                         &lua,
                         &chunk_name,
                         &absolute_path,
-                        &chunk_bytes,
+                        source,
                     ) {
                         Some(function) => lua.push_thread_back(function, ())?,
                         None => {
-                            let chunk = lua.load(chunk_bytes.as_slice()).set_name(chunk_name);
+                            let chunk = lua.load(source).set_name(chunk_name);
                             lua.push_thread_back(chunk, ())?
                         }
                     };

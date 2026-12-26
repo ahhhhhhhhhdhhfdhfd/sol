@@ -27,8 +27,13 @@ yield()
 ";
 
 const WRAP_IMPL_LUA: &str = r#"
-local core_resume, create, error, select, type, unpack =
-    core_resume, create, error, select, type, unpack
+local core_resume, create, error, select, type = core_resume, create, error, select, type
+local function unwrap(ok, ...)
+    if ok then
+        return ...
+    end
+    error((...), 0)
+end
 return function(...)
     local f = ...
     if f == nil and select('#', ...) == 0 then
@@ -42,12 +47,7 @@ return function(...)
         -- `t` is always a thread and there is always at least one
         -- argument to resume, so the checks in the `resume` wrapper
         -- cannot fire - call the core directly.
-        local r = { core_resume(t, ...) }
-        if r[1] then
-            return select(2, unpack(r))
-        else
-            error(r[2], 0)
-        end
+        return unwrap(core_resume(t, ...))
     end
 end
 "#;
@@ -390,7 +390,6 @@ impl Functions {
             ("error", lua.globals().get::<LuaFunction>("error")?),
             ("select", lua.globals().get::<LuaFunction>("select")?),
             ("type", lua.globals().get::<LuaFunction>("type")?),
-            ("unpack", lua.globals().get::<LuaFunction>("unpack")?),
             (
                 "create",
                 lua.globals()

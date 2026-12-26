@@ -189,7 +189,7 @@ pub fn decode(
 ) -> LuaResult<LuaValue> {
     let bytes = bytes.as_ref();
     match config.format {
-        EncodeDecodeFormat::Json => match decode_json_fast(bytes, lua) {
+        EncodeDecodeFormat::Json => match decode_json_fast(bytes, lua, &LuaValue::Nil) {
             Ok(value) => Ok(value),
             // Same as encode: the legacy path owns the error surface.
             Err(_) => {
@@ -272,9 +272,13 @@ fn encode_json_fast(value: &LuaValue, pretty: bool) -> Result<Vec<u8>, serde_jso
     Ok(out)
 }
 
-fn decode_json_fast(bytes: &[u8], lua: &Lua) -> Result<LuaValue, serde_json::Error> {
+pub(super) fn decode_json_fast(
+    bytes: &[u8],
+    lua: &Lua,
+    null: &LuaValue,
+) -> Result<LuaValue, serde_json::Error> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = deserializer.deserialize_any(JsonToLua { lua })?;
+    let value = deserializer.deserialize_any(JsonToLua { lua, null })?;
     deserializer.end()?;
     Ok(value)
 }
@@ -283,6 +287,7 @@ fn decode_json_fast(bytes: &[u8], lua: &Lua) -> Result<LuaValue, serde_json::Err
 #[derive(Clone, Copy)]
 struct JsonToLua<'a> {
     lua: &'a Lua,
+    null: &'a LuaValue,
 }
 
 impl<'de> DeserializeSeed<'de> for JsonToLua<'_> {
@@ -345,8 +350,12 @@ impl<'de> Visitor<'de> for JsonToLua<'_> {
         self.visit_str(&value)
     }
 
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(self.null.clone())
+    }
+
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(LuaValue::Nil)
+        Ok(self.null.clone())
     }
 
     fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
@@ -372,11 +381,7 @@ impl<'de> Visitor<'de> for JsonToLua<'_> {
     where
         A: MapAccess<'de>,
     {
-        // serde_json never knows an object's key count up front, so the hash
-        // part would otherwise grow by repeated rehashes (each one reinserting
-        // every existing key). A small default capacity covers the common
-        // short object without paying more than one growth step for big ones.
-        let len = map.size_hint().unwrap_or(8);
+        let len = map.size_hint().unwrap_or(0);
         let table = self
             .lua
             .create_table_with_capacity(0, len)
@@ -624,37 +629,6 @@ mod tests {
     use base64::Engine as _;
 
     use super::*;
-
-    #[test]
-    #[ignore = "perf probe, run explicitly"]
-    fn json_decode_perf_probe() {
-        let Ok(path) = std::env::var("SOL_JSON_BENCH") else {
-            return;
-        };
-        let data = std::fs::read(&path).unwrap();
-        let lua = Lua::new();
-        let cfg = EncodeDecodeConfig::from(EncodeDecodeFormat::Json);
-        let _ = decode(&data, &lua, cfg).unwrap();
-        let mut best = f64::MAX;
-        let mut mem = 0;
-        for _ in 0..5 {
-            let t0 = std::time::Instant::now();
-            let v = decode(&data, &lua, cfg).unwrap();
-            let dt = t0.elapsed().as_secs_f64();
-            if dt < best {
-                best = dt;
-            }
-            mem = lua.used_memory();
-            drop(v);
-            lua.gc_collect().unwrap();
-        }
-        println!(
-            "PERF decode {} bytes: {:.2} ms (live mem {} KB)",
-            data.len(),
-            best * 1000.0,
-            mem / 1024
-        );
-    }
 
     #[test]
     fn base64_roundtrips_binary() {

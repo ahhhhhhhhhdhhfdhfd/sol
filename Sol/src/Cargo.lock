@@ -2715,6 +2715,9 @@ dependencies = [
 name = "sol-roblox"
 version = "0.4.2"
 dependencies = [
+ "async-io",
+ "event-listener",
+ "futures-lite",
  "glam",
  "mlua",
  "rand 0.10.4",
@@ -2888,6 +2891,7 @@ dependencies = [
  "rbx_cookie",
  "roblox_install",
  "sol-roblox",
+ "sol-std-datetime",
  "sol-utils",
 ]
 

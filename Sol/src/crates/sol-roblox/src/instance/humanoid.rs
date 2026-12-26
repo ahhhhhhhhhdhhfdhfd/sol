@@ -47,11 +47,13 @@ use rbx_dom_weak::{
 use crate::{
     datatypes::{
         conversion::{DomValueToLua, LuaToDomValue},
-        types::{BrickColor as LuaBrickColor, Color3 as LuaColor3, EnumItem, enum_item_to_lua},
+        extension::zero_variant,
+        types::{BrickColor as LuaBrickColor, Color3 as LuaColor3, Enum, EnumItem, enum_item_to_lua},
     },
     shared::{
         classes::{
             add_class_restricted_getter, add_class_restricted_method, add_class_restricted_setter,
+            snapshot_userdata,
         },
         instance::find_property_info,
         userdata::interning_cache,
@@ -59,8 +61,10 @@ use crate::{
 };
 
 use super::{
-    Instance, base::ensure_not_destroyed, instance_to_lua, instances_to_lua, migration,
-    opt_instance_to_lua, signals,
+    Instance,
+    base::{self, ensure_not_destroyed},
+    instance_error_display, instance_to_lua, instances_to_lua, migration, opt_instance_to_lua,
+    signals,
 };
 
 const HUMANOID_CLASS: &str = "Humanoid";
@@ -83,8 +87,7 @@ const STATE_DEAD: &str = "Dead";
 const PLAYBACK_STATE_ENUM: &str = "PlaybackState";
 
 // Engine defaults. The bundled reflection database has no default for some of
-// these (Health, MoveDirection, WalkToPoint, ...), and its stored default for
-// HipHeight is 0 where a character Humanoid reads 2.
+// these (Health, MoveDirection, WalkToPoint, ...).
 const DEFAULT_HEALTH: f32 = 100.0;
 const DEFAULT_MAX_HEALTH: f32 = 100.0;
 const DEFAULT_WALK_SPEED: f32 = 16.0;
@@ -93,7 +96,9 @@ const DEFAULT_WALK_SPEED: f32 = 16.0;
 const MAX_WALK_SPEED: f32 = 500.0;
 const DEFAULT_JUMP_POWER: f32 = 50.0;
 const DEFAULT_JUMP_HEIGHT: f32 = 7.2;
-const DEFAULT_HIP_HEIGHT: f32 = 2.0;
+/// A fresh `Humanoid` answers 0 - the rig height offset is only computed once
+/// the humanoid is part of a character (Studio-measured).
+const DEFAULT_HIP_HEIGHT: f32 = 0.0;
 const DEFAULT_GRAVITY: f32 = 196.2;
 /// `Players.RespawnTime` when the database has no stored value.
 const DEFAULT_RESPAWN_TIME: f32 = 5.0;
@@ -350,7 +355,8 @@ fn workspace_of(inst: &Instance) -> Option<Instance> {
 pub(crate) fn generic_property_get(lua: &Lua, this: &Instance, prop_name: &str) -> LuaResult<LuaValue> {
     let Some(info) = find_property_info(this.class_name, prop_name) else {
         return Err(LuaError::RuntimeError(format!(
-            "{prop_name} is not a valid member of {this}"
+            "{prop_name} is not a valid member of {}",
+            instance_error_display(this)
         )));
     };
 
@@ -380,7 +386,7 @@ pub(crate) fn generic_property_get(lua: &Lua, this: &Instance, prop_name: &str) 
     if let Some(prop) = migration::get(this, &info) {
         return Ok(LuaValue::dom_value_to_lua(lua, &prop)?);
     }
-    if let (Some(enum_name), Some(enum_value)) = (info.enum_name, info.enum_default) {
+    if let (Some(enum_name), Some(enum_value)) = (info.enum_name.clone(), info.enum_default) {
         let item = EnumItem::from_enum_name_and_value(&enum_name, enum_value).ok_or_else(|| {
             LuaError::RuntimeError(format!(
                 "Failed to get property '{prop_name}' - Enum.{enum_name} does not contain numeric value {enum_value}"
@@ -388,12 +394,30 @@ pub(crate) fn generic_property_get(lua: &Lua, this: &Instance, prop_name: &str) 
         })?;
         return enum_item_to_lua(lua, item);
     }
+    if let Some(enum_name) = info.enum_name.as_deref() {
+        // Enum type without a stored default: answer the zero-valued item.
+        let fallback = Enum::from_name(enum_name)
+            .and_then(|family| {
+                family
+                    .canonical_items()
+                    .into_iter()
+                    .map(|(_, value)| value)
+                    .min()
+            })
+            .unwrap_or(0);
+        if let Some(item) = EnumItem::from_enum_name_and_value(enum_name, fallback) {
+            return enum_item_to_lua(lua, item);
+        }
+    }
     if let Some(default) = info.value_default {
         return Ok(LuaValue::dom_value_to_lua(lua, default)?);
     }
     if info.value_type.is_some() {
         if info.value_type == Some(DomType::Ref) {
             return Ok(LuaValue::Nil);
+        }
+        if let Some(zero) = info.value_type.and_then(zero_variant) {
+            return Ok(LuaValue::dom_value_to_lua(lua, &zero)?);
         }
         return Err(LuaError::RuntimeError(format!(
             "Failed to get property '{prop_name}' - missing default value"
@@ -412,7 +436,8 @@ pub(crate) fn generic_property_set(
 ) -> LuaResult<()> {
     let Some(info) = find_property_info(this.class_name, prop_name) else {
         return Err(LuaError::RuntimeError(format!(
-            "{prop_name} is not a valid member of {this}"
+            "{prop_name} is not a valid member of {}",
+            instance_error_display(this)
         )));
     };
 
@@ -688,10 +713,19 @@ fn set_health(lua: &Lua, inst: &Instance, amount: f64) -> LuaResult<()> {
         let died = state.get::<bool>("died").unwrap_or(false);
         if !died {
             state.set("died", true)?;
-            if let Some(dead) = EnumItem::from_enum_name_and_name(STATE_ENUM, STATE_DEAD) {
-                set_state(lua, inst, &dead)?;
+            let dead = EnumItem::from_enum_name_and_name(STATE_ENUM, STATE_DEAD);
+            if let Some(dead) = &dead {
+                set_state(lua, inst, dead)?;
             }
-            defer_signal(lua, *inst, "event:Died", &[])?;
+            // Humanoid.yaml Died: "If the Dead HumanoidStateType is disabled
+            // it will not fire."
+            let can_die = match &dead {
+                Some(dead) => state_enabled(lua, inst, dead.value)?,
+                None => true,
+            };
+            if can_die {
+                defer_signal(lua, *inst, "event:Died", &[])?;
+            }
             // A Player-owned character respawns on its own timer; a bare
             // Humanoid has no owner and is left dead.
             schedule_player_respawn(lua, inst)?;
@@ -713,6 +747,15 @@ fn set_max_health(lua: &Lua, inst: &Instance, amount: f64) -> LuaResult<()> {
         let health = health_of(inst);
         if health > new {
             set_health(lua, inst, f64::from(new))?;
+        } else {
+            // Humanoid.yaml HealthChanged: the event also fires when
+            // MaxHealth is set, even though Health itself did not change.
+            defer_signal(
+                lua,
+                *inst,
+                "event:HealthChanged",
+                &[LuaValue::Number(f64::from(health))],
+            )?;
         }
     }
     Ok(())
@@ -725,7 +768,8 @@ fn set_walk_speed(lua: &Lua, inst: &Instance, amount: f64) -> LuaResult<()> {
 }
 
 fn set_jump_power(lua: &Lua, inst: &Instance, amount: f64) -> LuaResult<()> {
-    let power = amount as f32;
+    // Humanoid.yaml: JumpPower is "constrained between 0 and 1000".
+    let power = (amount as f32).clamp(0.0, 1000.0);
     write_f32(lua, *inst, "JumpPower", power)?;
     let gravity = gravity_of(inst);
     if gravity > 0.0 {
@@ -741,7 +785,9 @@ fn set_jump_height(lua: &Lua, inst: &Instance, amount: f64) -> LuaResult<()> {
     let gravity = gravity_of(inst);
     if gravity > 0.0 {
         // Inverse of the relation above, used when UseJumpPower is false.
-        write_f32(lua, *inst, "JumpPower", (2.0 * gravity * height).sqrt())?;
+        // JumpPower stays inside its documented 0..1000 range.
+        let power = (2.0 * gravity * height).sqrt().clamp(0.0, 1000.0);
+        write_f32(lua, *inst, "JumpPower", power)?;
     }
     Ok(())
 }
@@ -1169,6 +1215,59 @@ fn description_set_equipped_emotes(
 /* Humanoid methods                                                    */
 /* ------------------------------------------------------------------ */
 
+/// The Humanoid's root part: the stored `RootPart` property, else a
+/// `HumanoidRootPart` child, else one in the character Model above it. The
+/// engine assigns `RootPart` when it assembles a character; a rig built from
+/// plain parts gets the same resolution here.
+fn root_part_of(humanoid: &Instance) -> Option<Instance> {
+    // HumanoidRootPart is not a class - it is a Part *named*
+    // "HumanoidRootPart", so match on the name (a class check never hit).
+    let is_root_part =
+        |child: &rbx_dom_weak::Instance| child.name.as_str() == "HumanoidRootPart";
+    read_ref(humanoid, "RootPart")
+        .or_else(|| humanoid.find_child(is_root_part))
+        .or_else(|| {
+            humanoid
+                .get_parent()
+                .and_then(|parent| parent.find_child(is_root_part))
+        })
+}
+
+fn has_force_field(parent: &Instance) -> bool {
+    parent
+        .get_children()
+        .into_iter()
+        .any(|child| child.is_a("ForceField"))
+}
+
+/// Humanoid.yaml TakeDamage: a ForceField protects a Humanoid when it shares
+/// the Humanoid's parent, is parented to its RootPart, or is parented to an
+/// ancestor other than the Workspace.
+fn force_field_protects(humanoid: &Instance) -> bool {
+    if humanoid.is_destroyed() {
+        return false;
+    }
+    if let Some(parent) = humanoid.get_parent()
+        && has_force_field(&parent)
+    {
+        return true;
+    }
+    if let Some(root) = root_part_of(humanoid)
+        && !root.is_destroyed()
+        && has_force_field(&root)
+    {
+        return true;
+    }
+    let mut ancestor = humanoid.get_parent().and_then(|parent| parent.get_parent());
+    while let Some(current) = ancestor {
+        if !current.is_a(WORKSPACE_CLASS) && has_force_field(&current) {
+            return true;
+        }
+        ancestor = current.get_parent();
+    }
+    false
+}
+
 fn humanoid_move_to(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<()> {
     let values = args.into_vec();
     let location = values.first().cloned().unwrap_or(LuaValue::Nil);
@@ -1213,11 +1312,7 @@ fn humanoid_move_to(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResul
 
     // Without a root part there is no path to walk, and this runtime does not
     // simulate one: report not-reached instead of pretending to move.
-    let has_root = matches!(this.get_property("RootPart"), Some(DomValue::Ref(_)))
-        || this
-            .find_child(|child| child.class.as_str() == "HumanoidRootPart")
-            .is_some();
-    if !has_root {
+    if root_part_of(this).is_none() {
         defer_signal(
             lua,
             *this,
@@ -1231,6 +1326,11 @@ fn humanoid_move_to(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResul
 fn humanoid_take_damage(lua: &Lua, this: &Instance, args: LuaMultiValue) -> LuaResult<()> {
     let values = args.into_vec();
     let amount = method_number_arg(values.first().cloned().unwrap_or(LuaValue::Nil), 1, "TakeDamage")?;
+    // Humanoid.yaml: TakeDamage has no effect (healing included) while a
+    // ForceField protects the Humanoid; setting Health directly bypasses it.
+    if force_field_protects(this) {
+        return Ok(());
+    }
     let health = f64::from(health_of(this));
     set_health(lua, this, health - amount)
 }
@@ -1945,7 +2045,7 @@ fn add_event_getter<F: LuaUserDataFields<Instance>>(
         if !this.is_a(class_name) {
             return Err(LuaError::RuntimeError(format!(
                 "{event_name} is not a valid member of {}",
-                this.get_class_name()
+                instance_error_display(this)
             )));
         }
         signals::get_signal(lua, *this, &format!("event:{event_name}"), event_name)
@@ -1994,10 +2094,25 @@ where
         } else {
             Err(LuaError::RuntimeError(format!(
                 "{method_name} is not a valid member of {}",
-                this.get_class_name()
+                instance_error_display(this)
             )))
         }
     });
+}
+
+/// Property read/write for a destroyed instance reached through one of the
+/// direct field bindings below. Those bindings shadow the generic property
+/// path, so a destroyed instance is handed back to the destroyed path here:
+/// snapshot value or reflection default for its own class, plus the destroyed
+/// overrides in `instance/base.rs` for Animator and the description colours.
+fn destroyed_field_get(lua: &Lua, this: &Instance, name: &str) -> LuaResult<LuaValue> {
+    let userdata = snapshot_userdata(lua, this)?;
+    base::destroyed_property_get(lua, *this, &userdata, name)
+}
+
+fn destroyed_field_set(lua: &Lua, this: &Instance, name: &str, value: LuaValue) -> LuaResult<()> {
+    let userdata = snapshot_userdata(lua, this)?;
+    base::destroyed_property_set(lua, *this, &userdata, name, value)
 }
 
 fn describe_color(lua: &Lua, this: &Instance, name: &str) -> LuaResult<LuaValue> {
@@ -2051,6 +2166,21 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
         fields,
         HUMANOID_CLASS,
         "MaxHealth",
+        |lua, this, value: LuaValue| {
+            let amount = number_arg(lua, value)?;
+            set_max_health(lua, this, amount)
+        },
+    );
+    // Deprecated alias: the reflection database marks `maxHealth` as an alias
+    // of `MaxHealth`, and mlua resolves registered fields before the generic
+    // __index, so the alias needs its own entry to reach this getter.
+    add_class_restricted_getter(fields, HUMANOID_CLASS, "maxHealth", |_lua, this| {
+        Ok(LuaValue::Number(f64::from(max_health_of(this))))
+    });
+    add_class_restricted_setter(
+        fields,
+        HUMANOID_CLASS,
+        "maxHealth",
         |lua, this, value: LuaValue| {
             let amount = number_arg(lua, value)?;
             set_max_health(lua, this, amount)
@@ -2130,6 +2260,21 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
         };
         LuaValue::dom_value_to_lua(lua, &DomValue::Vector3(value)).map_err(LuaError::from)
     });
+    // RootPart resolves through the character tree (see `root_part_of`); it is
+    // assigned by the engine, never by scripts.
+    add_class_restricted_getter(fields, HUMANOID_CLASS, "RootPart", |lua, this| {
+        opt_instance_to_lua(lua, root_part_of(this))
+    });
+    add_class_restricted_setter(
+        fields,
+        HUMANOID_CLASS,
+        "RootPart",
+        |_lua, _this, _value: LuaValue| {
+            Err(LuaError::RuntimeError(
+                "Unable to assign property RootPart. Property is read only".to_string(),
+            ))
+        },
+    );
 
     // Humanoid events that the signal table does not know about.
     add_event_getter(fields, HUMANOID_CLASS, "Died");
@@ -2141,7 +2286,15 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
     // State is not in the bundled reflection database. Other classes own a
     // State property, so the field falls back to the generic path for them.
     fields.add_field_method_get("State", |lua, this: &Instance| {
-        ensure_not_destroyed(this)?;
+        if this.is_destroyed() {
+            // The runtime state table outlives Destroy, so a destroyed Humanoid
+            // still reports its last state (None if it never entered one);
+            // every other class falls back to the destroyed property path.
+            if this.is_a(HUMANOID_CLASS) {
+                return enum_item_to_lua(lua, state_item(lua, this)?);
+            }
+            return destroyed_field_get(lua, this, "State");
+        }
         if this.is_a(HUMANOID_CLASS) {
             enum_item_to_lua(lua, state_item(lua, this)?)
         } else {
@@ -2149,7 +2302,14 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
         }
     });
     fields.add_field_method_set("State", |lua, this: &mut Instance, value| {
-        ensure_not_destroyed(this)?;
+        if this.is_destroyed() {
+            if this.is_a(HUMANOID_CLASS) {
+                return Err(LuaError::RuntimeError(
+                    "Failed to set State - property is read-only".to_string(),
+                ));
+            }
+            return destroyed_field_set(lua, this, "State", value);
+        }
         if this.is_a(HUMANOID_CLASS) {
             Err(LuaError::RuntimeError(
                 "Failed to set State - property is read-only".to_string(),
@@ -2171,7 +2331,9 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
     ] {
         let getter_name = name;
         fields.add_field_method_get(name, move |lua, this: &Instance| {
-            ensure_not_destroyed(this)?;
+            if this.is_destroyed() {
+                return destroyed_field_get(lua, this, getter_name);
+            }
             if this.is_a(DESCRIPTION_CLASS) {
                 describe_color(lua, this, getter_name)
             } else {
@@ -2180,7 +2342,9 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
         });
         let setter_name = name;
         fields.add_field_method_set(name, move |lua, this: &mut Instance, value| {
-            ensure_not_destroyed(this)?;
+            if this.is_destroyed() {
+                return destroyed_field_set(lua, this, setter_name, value);
+            }
             if this.is_a(DESCRIPTION_CLASS) {
                 set_describe_color(lua, this, setter_name, value)
             } else {
@@ -2200,7 +2364,9 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
     ] {
         let getter_name = name;
         fields.add_field_method_get(name, move |lua, this: &Instance| {
-            ensure_not_destroyed(this)?;
+            if this.is_destroyed() {
+                return destroyed_field_get(lua, this, getter_name);
+            }
             if this.is_a(DESCRIPTION_CLASS) {
                 describe_scale(lua, this, getter_name, fallback)
             } else {
@@ -2209,7 +2375,9 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
         });
         let setter_name = name;
         fields.add_field_method_set(name, move |lua, this: &mut Instance, value| {
-            ensure_not_destroyed(this)?;
+            if this.is_destroyed() {
+                return destroyed_field_set(lua, this, setter_name, value);
+            }
             if this.is_a(DESCRIPTION_CLASS) {
                 set_describe_scale(lua, this, setter_name, value)
             } else {
@@ -2224,7 +2392,11 @@ pub fn add_fields<F: LuaUserDataFields<Instance>>(fields: &mut F) {
     // Animator is a Humanoid/AnimationController property backed by an
     // Animator child; every other class keeps the generic path.
     fields.add_field_method_get("Animator", |lua, this: &Instance| {
-        ensure_not_destroyed(this)?;
+        if this.is_destroyed() {
+            // Destroy removed the Animator child with the rest of the tree;
+            // only an explicitly stored reference survives in the snapshot.
+            return destroyed_field_get(lua, this, "Animator");
+        }
         if this.is_a(HUMANOID_CLASS) || this.is_a(ANIMATION_CONTROLLER_CLASS) {
             instance_to_lua(lua, find_or_create_animator(this))
         } else {

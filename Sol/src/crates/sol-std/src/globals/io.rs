@@ -23,15 +23,10 @@ local function open(path, mode)
     if type(path) ~= "string" then
         error("invalid argument #1 to 'open' (string expected, got " .. type(path) .. ")", 3)
     end
-    -- One stat decides both the existence check and the eager read below;
-    -- a freshly created file is known to exist without another stat.
-    local created = false
     if mode:find("w") then
         fs.writeFile(path, "")
-        created = true
     elseif mode:find("a") and not fs.isFile(path) then
         fs.writeFile(path, "")
-        created = true
     elseif mode:find("r") and not fs.isFile(path) then
         error(path .. ": No such file or directory", 3)
     end
@@ -42,7 +37,7 @@ local function open(path, mode)
         out = {},
         pos = 1,
     }
-    handle.data = (created or fs.isFile(path)) and fs.readFile(path) or ""
+    handle.data = fs.isFile(path) and fs.readFile(path) or ""
     if mode:find("a") then
         handle.pos = #handle.data + 1
     elseif mode:find("w") then
@@ -54,14 +49,9 @@ local function open(path, mode)
         fmt = fmt or "l"
         if self.closed then error("attempt to use a closed file", 2) end
         if fmt == "a" or fmt == "*a" then
-            -- Whole buffer: strings are immutable, so hand out `data`
-            -- itself when reading from the start instead of copying it
-            -- with `sub`.
-            local data = self.data
-            local pos = self.pos
-            self.pos = #data + 1
-            if pos == 1 then return data end
-            return data:sub(pos)
+            local rest = self.data:sub(self.pos)
+            self.pos = #self.data + 1
+            return rest
         elseif fmt == "l" or fmt == "*l" then
             if self.pos > #self.data then return nil end
             local nl = self.data:find("\n", self.pos, true)

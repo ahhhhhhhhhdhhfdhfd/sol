@@ -90,8 +90,8 @@ impl LuaUserData for Rect {
 
 impl fmt::Display for Rect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Roblox prints the corners braced: "{minX, minY}, {maxX, maxY}",
-        // each component through printf %.9g (corpus: rect-tostring-braces).
+        // Roblox prints the four coordinates flat: "minX, minY, maxX, maxY",
+        // each component through printf %.9g.
         let component = |value: f32| {
             if value.is_nan() {
                 "NAN".to_string()
@@ -101,7 +101,7 @@ impl fmt::Display for Rect {
         };
         write!(
             f,
-            "{{{}, {}}}, {{{}, {}}}",
+            "{}, {}, {}, {}",
             component(self.min.x),
             component(self.min.y),
             component(self.max.x),

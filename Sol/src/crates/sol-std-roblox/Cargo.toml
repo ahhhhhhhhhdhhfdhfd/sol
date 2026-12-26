@@ -21,3 +21,4 @@ roblox_install = "1.0"
 
 sol-utils = { version = "0.4.1", path = "../sol-utils" }
 sol-roblox = { version = "0.4.2", path = "../sol-roblox" }
+sol-std-datetime = { version = "0.4.1", path = "../sol-std-datetime" }

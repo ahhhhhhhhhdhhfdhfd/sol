@@ -604,16 +604,16 @@ impl Enum {
         alias_target(self.desc.name, name)
     }
 
-    /**
-        All canonical items of this enum: DB items with legacy-stored names
-        renamed to their canonical ApiDump names, plus overlay extra members.
-        Sorted by value, matching ApiDump/GetEnumItems order.
-    */
     /// Numeric family id for the userdata intern key, when indexed.
     pub(crate) fn intern_id(&self) -> Option<u32> {
         self.index.map(|index| index.id)
     }
 
+    /**
+        All canonical items of this enum: DB items with legacy-stored names
+        renamed to their canonical ApiDump names, plus overlay extra members.
+        Sorted by value, matching ApiDump/GetEnumItems order.
+    */
     #[must_use]
     pub(crate) fn canonical_items(&self) -> Vec<(String, u32)> {
         match self.index {

@@ -9,7 +9,7 @@ use rbx_dom_weak::types::{Color3 as DomColor3, Color3uint8 as DomColor3uint8};
 
 use sol_utils::TableBuilder;
 
-use crate::{datatypes::util::format_f32_6g, exports::LuaExportsTable};
+use crate::{datatypes::util::format_f32_luau, exports::LuaExportsTable};
 
 use super::super::*;
 
@@ -290,9 +290,9 @@ impl fmt::Display for Color3 {
         write!(
             f,
             "{}, {}, {}",
-            format_f32_6g(self.r),
-            format_f32_6g(self.g),
-            format_f32_6g(self.b)
+            format_f32_luau(self.r),
+            format_f32_luau(self.g),
+            format_f32_luau(self.b)
         )
     }
 }

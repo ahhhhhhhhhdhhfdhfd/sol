@@ -149,8 +149,9 @@ impl SolStandardLibrary {
 
         - `fs` backs the `fs` and `io` globals,
         - `task` backs the `task` global,
-        - `roblox` injects the `Enum` global (and `game`/`workspace` when
-          `SOL_ROBLOX_GLOBALS=1`).
+        - `roblox` injects the `Enum` global and the Roblox datatype
+          constructors (`Instance`, `Vector3`, `CFrame`, ...), plus
+          `game`, `workspace` and `DateTime`.
 
         Every other library is only reachable through `require`, so it can
         wait until the guest actually asks for it.

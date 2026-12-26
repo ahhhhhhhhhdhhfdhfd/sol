@@ -2,8 +2,6 @@
 
 set -euo pipefail
 
-stylua .sol crates scripts tests \
-	--glob "tests/**/*.luau" \
-	--glob "!tests/roblox/rbx-test-files/**"
+stylua .sol crates scripts --glob "**/*.luau"
 
 cargo fmt

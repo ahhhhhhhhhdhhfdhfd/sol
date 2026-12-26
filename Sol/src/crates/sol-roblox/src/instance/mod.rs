@@ -1,7 +1,7 @@
 #![allow(clippy::missing_panics_doc)]
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt,
     hash::{Hash, Hasher},
 };
@@ -27,7 +27,7 @@ pub use crate::shared::instance::{CustomClassError, register_custom_class};
 use crate::{
     exports::LuaExportsTable,
     shared::{
-        instance::{class_exists, class_is_not_creatable},
+        instance::{class_exists, class_is_creatable},
         userdata::interning_cache,
     },
 };
@@ -38,6 +38,8 @@ pub(crate) mod base;
 pub(crate) mod collection_service;
 #[cfg(feature = "mlua")]
 pub(crate) mod data_model;
+#[cfg(feature = "mlua")]
+pub(crate) mod destroyed;
 #[cfg(feature = "mlua")]
 pub(crate) mod humanoid;
 #[cfg(feature = "mlua")]
@@ -389,7 +391,8 @@ impl Instance {
     */
     #[must_use]
     pub fn get_parent(&self) -> Option<Instance> {
-        self.with_dom(|dom| {
+        // Destroying the last subtree also releases its document.
+        dom_registry::with(self.dom_id, |dom| {
             let parent_ref = dom.get_by_ref(self.dom_ref)?.parent();
             if parent_ref == dom.root_ref() {
                 None
@@ -398,6 +401,7 @@ impl Instance {
                     .map(|parent| Self::from_dom_instance(self.dom_id, parent_ref, parent))
             }
         })
+        .flatten()
     }
 
     /**
@@ -421,6 +425,18 @@ impl Instance {
         dom_registry::reparent(self.dom_id, self.dom_ref, parent)
     }
 
+    /// Reads a property's stored value while checking liveness under the same
+    /// dom lock: `None` once the instance has been destroyed, `Some(None)` when
+    /// it is alive but the property is unset (the caller falls back to the
+    /// reflection default).
+    pub(crate) fn stored_property_if_alive(&self, name: &str) -> Option<Option<DomValue>> {
+        dom_registry::with(self.dom_id, |dom| {
+            dom.get_by_ref(self.dom_ref)
+                .map(|inst| inst.properties.get(&ustr(name)).cloned())
+        })
+        .flatten()
+    }
+
     /**
         Gets a property for the instance, if it exists.
     */
@@ -441,11 +457,8 @@ impl Instance {
         property does not actually exist for the instance class.
     */
     pub fn set_property(&self, name: impl AsRef<str>, value: DomValue) {
-        self.with_dom_mut(|dom| {
-            dom.get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document")
-                .properties
-                .insert(ustr(name.as_ref()), value);
+        dom_registry::edit_properties(self, |properties| {
+            properties.insert(ustr(name.as_ref()), value);
         });
     }
 
@@ -453,11 +466,8 @@ impl Instance {
         Removes a stored property from the instance, if it has one.
     */
     pub fn remove_property(&self, name: impl AsRef<str>) {
-        self.with_dom_mut(|dom| {
-            dom.get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document")
-                .properties
-                .remove(&ustr(name.as_ref()));
+        dom_registry::edit_properties(self, |properties| {
+            properties.remove(&ustr(name.as_ref()));
         });
     }
 
@@ -514,10 +524,7 @@ impl Instance {
           on the Roblox Developer Hub
     */
     pub fn set_attribute(&self, name: impl AsRef<str>, value: DomValue) {
-        self.with_dom_mut(|dom| {
-            let inst = dom
-                .get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document");
+        dom_registry::edit_properties(self, |properties| {
             // NOTE: Attributes do not support integers, only floats
             let value = match value {
                 DomValue::Int32(i) => DomValue::Float32(i as f32),
@@ -525,13 +532,13 @@ impl Instance {
                 value => value,
             };
             if let Some(DomValue::Attributes(attributes)) =
-                inst.properties.get_mut(&ustr(PROPERTY_NAME_ATTRIBUTES))
+                properties.get_mut(&ustr(PROPERTY_NAME_ATTRIBUTES))
             {
                 attributes.insert(name.as_ref().to_string(), value);
             } else {
                 let mut attributes = DomAttributes::new();
                 attributes.insert(name.as_ref().to_string(), value);
-                inst.properties.insert(
+                properties.insert(
                     ustr(PROPERTY_NAME_ATTRIBUTES),
                     DomValue::Attributes(attributes),
                 );
@@ -548,16 +555,13 @@ impl Instance {
         The equivalent in the Roblox engine API would be `instance:SetAttribute(name, nil)`.
     */
     pub fn remove_attribute(&self, name: impl AsRef<str>) {
-        self.with_dom_mut(|dom| {
-            let inst = dom
-                .get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document");
+        dom_registry::edit_properties(self, |properties| {
             if let Some(DomValue::Attributes(attributes)) =
-                inst.properties.get_mut(&ustr(PROPERTY_NAME_ATTRIBUTES))
+                properties.get_mut(&ustr(PROPERTY_NAME_ATTRIBUTES))
             {
                 attributes.remove(name.as_ref());
                 if attributes.is_empty() {
-                    inst.properties.remove(&ustr(PROPERTY_NAME_ATTRIBUTES));
+                    properties.remove(&ustr(PROPERTY_NAME_ATTRIBUTES));
                 }
             }
         });
@@ -571,17 +575,14 @@ impl Instance {
           on the Roblox Developer Hub
     */
     pub fn add_tag(&self, name: impl AsRef<str>) {
-        self.with_dom_mut(|dom| {
-            let inst = dom
-                .get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document");
-            if let Some(DomValue::Tags(tags)) = inst.properties.get_mut(&ustr(PROPERTY_NAME_TAGS)) {
+        dom_registry::edit_properties(self, |properties| {
+            if let Some(DomValue::Tags(tags)) = properties.get_mut(&ustr(PROPERTY_NAME_TAGS)) {
                 // Tags are a set in Roblox: adding an existing tag is a no-op
                 if !tags.iter().any(|tag| tag == name.as_ref()) {
                     tags.push(name.as_ref());
                 }
             } else {
-                inst.properties.insert(
+                properties.insert(
                     ustr(PROPERTY_NAME_TAGS),
                     DomValue::Tags(vec![name.as_ref().to_string()].into()),
                 );
@@ -639,16 +640,12 @@ impl Instance {
           on the Roblox Developer Hub
     */
     pub fn remove_tag(&self, name: impl AsRef<str>) {
-        self.with_dom_mut(|dom| {
-            let inst = dom
-                .get_by_ref_mut(self.dom_ref)
-                .expect("Failed to find instance in document");
-            if let Some(DomValue::Tags(tags)) = inst.properties.get_mut(&ustr(PROPERTY_NAME_TAGS)) {
+        dom_registry::edit_properties(self, |properties| {
+            if let Some(DomValue::Tags(tags)) = properties.get_mut(&ustr(PROPERTY_NAME_TAGS)) {
                 let name = name.as_ref();
                 let mut new_tags = tags.iter().map(ToString::to_string).collect::<Vec<_>>();
                 new_tags.retain(|tag| tag != name);
-                inst.properties
-                    .insert(ustr(PROPERTY_NAME_TAGS), DomValue::Tags(new_tags.into()));
+                properties.insert(ustr(PROPERTY_NAME_TAGS), DomValue::Tags(new_tags.into()));
             }
         });
     }
@@ -864,7 +861,14 @@ impl LuaExportsTable for Instance {
 
     fn create_exports_table(lua: Lua) -> LuaResult<LuaTable> {
         let instance_new = |lua: &Lua, (class_name, parent): (String, LuaValue)| {
-            if !class_exists(&class_name) || class_is_not_creatable(&class_name) {
+            if !class_exists(&class_name) {
+                return Err(LuaError::RuntimeError(format!(
+                    "Unable to create an Instance of type \"{class_name}\"",
+                )));
+            }
+            if !class_is_creatable(&class_name) {
+                // Roblox refuses every NotCreatable class here, services
+                // included: they are only reachable through GetService.
                 return Err(LuaError::RuntimeError(format!(
                     "Unable to create an Instance of type \"{class_name}\"",
                 )));
@@ -920,9 +924,29 @@ fn instance_cache(lua: &Lua) -> LuaResult<LuaTable> {
     interning_cache(lua, INSTANCE_CACHE_KEY)
 }
 
+/// Rust-side intern index: `(dom, referent)` -> the numeric key of that
+/// instance's userdata in the weak cache table.
+///
+/// Converting an instance happens on every property read, child lookup and
+/// list method, so the hot path must not format `"dom:ref"` into a Lua string
+/// and hash it. One lookup of the pair yields the numeric key; the Lua table
+/// is only touched to read or store the userdata itself.
 #[cfg(feature = "mlua")]
-fn instance_cache_key(inst: Instance) -> String {
-    format!("{}:{}", inst.dom_id, inst.dom_ref)
+#[derive(Default)]
+struct InstanceInterner {
+    ids: HashMap<(DomId, DomRef), u64>,
+    next_id: u64,
+}
+
+#[cfg(feature = "mlua")]
+fn with_instance_interner<R>(lua: &Lua, f: impl FnOnce(&mut InstanceInterner) -> R) -> R {
+    if lua.app_data_ref::<InstanceInterner>().is_none() {
+        lua.set_app_data(InstanceInterner::default());
+    }
+    let mut interner = lua
+        .app_data_mut::<InstanceInterner>()
+        .expect("InstanceInterner was just installed in app data");
+    f(&mut interner)
 }
 
 /**
@@ -935,13 +959,22 @@ fn instance_cache_key(inst: Instance) -> String {
 */
 #[cfg(feature = "mlua")]
 pub fn instance_to_lua(lua: &Lua, inst: Instance) -> LuaResult<LuaValue> {
+    let pair = (inst.dom_id, inst.dom_ref);
+    let id = match with_instance_interner(lua, |interner| interner.ids.get(&pair).copied()) {
+        Some(id) => id,
+        None => with_instance_interner(lua, |interner| {
+            interner.next_id += 1;
+            let id = interner.next_id;
+            interner.ids.insert(pair, id);
+            id
+        }),
+    };
     let cache = instance_cache(lua)?;
-    let key = instance_cache_key(inst);
-    if let Ok(LuaValue::UserData(existing)) = cache.get::<LuaValue>(key.as_str()) {
+    if let Ok(LuaValue::UserData(existing)) = cache.raw_get::<LuaValue>(id) {
         return Ok(LuaValue::UserData(existing));
     }
     let userdata = lua.create_userdata(inst)?;
-    cache.set(key, &userdata)?;
+    cache.raw_set(id, &userdata)?;
     Ok(LuaValue::UserData(userdata))
 }
 
@@ -993,17 +1026,21 @@ pub(crate) fn rekey_cache_after_transfer(
         return Ok(());
     }
     let cache = instance_cache(lua)?;
-    for &moved_ref in moved {
-        let old_key = format!("{old_dom_id}:{moved_ref}");
-        if let Ok(LuaValue::UserData(ud)) = cache.get::<LuaValue>(old_key.as_str()) {
-            if let Ok(mut inst) = ud.borrow_mut::<Instance>() {
+    with_instance_interner(lua, |interner| {
+        for &moved_ref in moved {
+            // The numeric cache key stays the same; only the pair it is
+            // indexed by (and the dom id inside the userdata) moves.
+            let Some(id) = interner.ids.remove(&(old_dom_id, moved_ref)) else {
+                continue;
+            };
+            interner.ids.insert((new_dom_id, moved_ref), id);
+            if let Ok(LuaValue::UserData(ud)) = cache.raw_get::<LuaValue>(id)
+                && let Ok(mut inst) = ud.borrow_mut::<Instance>()
+            {
                 inst.dom_id = new_dom_id;
             }
-            let new_key = format!("{new_dom_id}:{moved_ref}");
-            cache.set(new_key, &ud)?;
-            cache.set(old_key, LuaValue::Nil)?;
         }
-    }
+    });
     Ok(())
 }
 
@@ -1061,10 +1098,23 @@ impl fmt::Display for Instance {
             if self.is_destroyed() {
                 "<<DESTROYED>>".to_string()
             } else {
-                self.get_name()
+                base::effective_instance_name(self)
             }
         )
     }
+}
+
+/// The engine's spelling of an instance inside error messages:
+/// `ClassName "Name"`, for example `Part "Part"` or `DataModel "Game"`.
+/// Unlike `tostring`, which is just the name, the engine qualifies errors
+/// with both the class and the quoted name.
+#[must_use]
+pub(crate) fn instance_error_display(inst: &Instance) -> String {
+    format!(
+        "{} \"{}\"",
+        inst.get_class_name(),
+        base::effective_instance_name(inst)
+    )
 }
 
 impl PartialEq for Instance {

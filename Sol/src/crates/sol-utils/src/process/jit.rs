@@ -2,7 +2,7 @@
     Whether Luau JIT compilation is enabled for a runtime.
 
     The default is enabled, matching both the Luau/mlua default and the
-    CLI behaviour (JIT is on unless `LUNE_LUAU_JIT` disables it).
+    CLI behaviour (JIT is on unless `SOL_LUAU_JIT` disables it).
 */
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessJitEnablement {

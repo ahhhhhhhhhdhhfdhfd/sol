@@ -121,7 +121,7 @@ impl BuildCommand {
         );
         let patched_bin = Metadata::create_env_patched_bin(base_exe_path, source_code)
             .await
-            .context("failed to create patched binary")?;
+            .with_context(|| format!("failed to build {}", input.display()))?;
 
         // And finally write the patched binary to the output file
         println!(
@@ -137,6 +137,16 @@ impl BuildCommand {
 async fn run_bundle(inputs: &[PathBuf], output_path: &Path) -> Result<ExitCode> {
     let plan = plan_bundle(inputs).await?;
     let rendered = render_bundle(&plan);
+    let compiler = mlua::prelude::LuaCompiler::new().set_optimization_level(2);
+    if let Err(error) = compiler.compile(&rendered) {
+        // Only retry individual modules on failure, for file-relative diagnostics.
+        for module in &plan.modules {
+            compiler
+                .compile(&module.source)
+                .with_context(|| format!("failed to compile {}", module.path.display()))?;
+        }
+        return Err(error).context("failed to compile the generated bundle");
+    }
 
     println!(
         "Bundled {} module(s) into one script (entry: {})",

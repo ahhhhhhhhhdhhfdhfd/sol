@@ -62,6 +62,64 @@ impl DomValueExt for DomValue {
 }
 
 /**
+    The value the engine answers for a property that exists with this type but
+    has no stored default: the zero value of the type.
+
+    A fresh Roblox instance never raises "missing default" for a real
+    property - it answers `false`, `0`, `""`, a zero vector, the identity
+    `CFrame`, an empty `Content`, and so on - so this is the closest faithful
+    answer for the database's computed properties. Types whose zero is
+    ambiguous (enums, sequences, fonts) stay `None` and keep their existing
+    path.
+*/
+pub(crate) fn zero_variant(ty: DomType) -> Option<DomValue> {
+    use rbx_dom_weak::types as t;
+    Some(match ty {
+        DomType::Bool => DomValue::Bool(false),
+        DomType::Int32 => DomValue::Int32(0),
+        DomType::Int64 => DomValue::Int64(0),
+        DomType::Float32 => DomValue::Float32(0.0),
+        DomType::Float64 => DomValue::Float64(0.0),
+        DomType::String => DomValue::String(String::new()),
+        DomType::ContentId => DomValue::ContentId(t::ContentId::new()),
+        DomType::BinaryString => DomValue::BinaryString(t::BinaryString::new()),
+        DomType::Vector2 => DomValue::Vector2(t::Vector2::new(0.0, 0.0)),
+        DomType::Vector3 => DomValue::Vector3(t::Vector3::new(0.0, 0.0, 0.0)),
+        DomType::Vector2int16 => DomValue::Vector2int16(t::Vector2int16::new(0, 0)),
+        DomType::Vector3int16 => DomValue::Vector3int16(t::Vector3int16::new(0, 0, 0)),
+        DomType::CFrame => DomValue::CFrame(t::CFrame::identity()),
+        DomType::Color3 => DomValue::Color3(t::Color3::new(0.0, 0.0, 0.0)),
+        DomType::UDim => DomValue::UDim(t::UDim::new(0.0, 0)),
+        DomType::UDim2 => DomValue::UDim2(t::UDim2::new(
+            t::UDim::new(0.0, 0),
+            t::UDim::new(0.0, 0),
+        )),
+        DomType::Rect => DomValue::Rect(t::Rect::new(
+            t::Vector2::new(0.0, 0.0),
+            t::Vector2::new(0.0, 0.0),
+        )),
+        DomType::NumberRange => DomValue::NumberRange(t::NumberRange::new(0.0, 0.0)),
+        DomType::Ray => DomValue::Ray(t::Ray::new(
+            t::Vector3::new(0.0, 0.0, 0.0),
+            t::Vector3::new(0.0, 0.0, 0.0),
+        )),
+        DomType::Region3 => DomValue::Region3(t::Region3::new(
+            t::Vector3::new(0.0, 0.0, 0.0),
+            t::Vector3::new(0.0, 0.0, 0.0),
+        )),
+        DomType::Region3int16 => DomValue::Region3int16(t::Region3int16::new(
+            t::Vector3int16::new(0, 0, 0),
+            t::Vector3int16::new(0, 0, 0),
+        )),
+        DomType::Content => DomValue::Content(t::Content::none()),
+        DomType::BrickColor => DomValue::BrickColor(t::BrickColor::from_number(194)?),
+        DomType::Axes => DomValue::Axes(t::Axes::empty()),
+        DomType::Faces => DomValue::Faces(t::Faces::empty()),
+        _ => return None,
+    })
+}
+
+/**
     Conversions used when a dom value has to become something a person can
     write: a numeric comparison across the integer and float variants, or a
     `QueryDescendants` selector literal.

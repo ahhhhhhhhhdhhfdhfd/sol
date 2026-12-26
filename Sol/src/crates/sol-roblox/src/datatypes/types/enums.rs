@@ -74,7 +74,7 @@ impl LuaUserData for Enums {
             match family {
                 Some(e) => enum_to_lua(lua, e),
                 None => Err::<LuaValue, LuaError>(LuaError::RuntimeError(format!(
-                    "{} is not a valid member of \"Enum\"",
+                    "{} is not a valid member of Enum",
                     lua_key_to_string(&key),
                 ))),
             }
@@ -83,7 +83,7 @@ impl LuaUserData for Enums {
             LuaMetaMethod::NewIndex,
             |_, _, (key, _value): (LuaValue, LuaValue)| {
                 Err::<LuaValue, LuaError>(LuaError::RuntimeError(format!(
-                    "{} is not a valid member of \"Enum\"",
+                    "{} is not a valid member of Enum",
                     lua_key_to_string(&key)
                 )))
             },

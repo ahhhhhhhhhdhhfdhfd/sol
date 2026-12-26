@@ -2,9 +2,8 @@ use glam::Vec3;
 
 /**
     Formats a float the way the engine's `%.9g` datatype `toString` paths do
-    (`UDim`, `UDim2`, `Vector2`, `Vector3`, `Rect`, `CFrame`): nine significant
-    digits, trailing zeros stripped, `NAN` for any NaN, and lowercase `inf` /
-    `-inf`. This is C `printf("%.9g")` on the float promoted to a double.
+    (`UDim`, `Vector2`, and embedded vectors): nine significant digits,
+    trailing zeros stripped, `NAN` for any NaN, and `INF` / `-INF`.
 */
 pub fn format_f32_9g(value: f32) -> String {
     if value.is_nan() {
@@ -64,43 +63,16 @@ fn trim_trailing_zeros(mut text: String) -> String {
     text
 }
 
-/**
-    Formats a float the way a plain C `printf("%g")` does - six significant
-    digits - which is the format the engine's `Color3` `toString` uses
-    (`"%g, %g, %g"`), unlike the nine-digit `%g` paths of the vector types.
-    Non-finite values follow the C runtime: lowercase `inf` / `-inf`, and
-    `nan` (signed when the NaN sign bit is set).
-*/
-pub fn format_f32_6g(value: f32) -> String {
-    if value.is_nan() {
-        if value.is_sign_negative() {
-            "-nan".to_string()
-        } else {
-            "nan".to_string()
-        }
-    } else if value.is_infinite() {
-        if value.is_sign_negative() {
-            "-inf".to_string()
-        } else {
-            "inf".to_string()
-        }
-    } else {
-        format_general(f64::from(value), 6)
-    }
-}
-
-/**
-    Formats a float the way Luau number formatting does: a NaN prints as
-    `-nan(ind)` (or `nan(ind)` for a positive NaN), matching the `%g` output
-    Roblox produces for `NumberRange` and sequence keypoints.
-*/
+/// Color3 uses six significant digits. Non-finite values have no exponent to parse.
 pub fn format_f32_luau(value: f32) -> String {
-    if value.is_nan() {
-        if value.is_sign_negative() {
-            "-nan(ind)".to_string()
+    if value.is_finite() {
+        format_general(f64::from(flush_subnormal_f32(value)), 6)
+    } else if value.is_nan() {
+        String::from(if value.is_sign_negative() {
+            "-nan(ind)"
         } else {
-            "nan(ind)".to_string()
-        }
+            "nan"
+        })
     } else {
         value.to_string()
     }

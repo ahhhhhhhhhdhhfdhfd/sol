@@ -50,7 +50,13 @@ fn serde_encode(
     encode(value, lua, config)
 }
 
-fn serde_decode(lua: &Lua, (format, bs): (EncodeDecodeFormat, BString)) -> LuaResult<LuaValue> {
+fn serde_decode(
+    lua: &Lua,
+    (format, bs, null): (EncodeDecodeFormat, BString, LuaValue),
+) -> LuaResult<LuaValue> {
+    if matches!(format, EncodeDecodeFormat::Json) && !null.is_nil() {
+        return encode_decode::decode_json_fast(bs.as_ref(), lua, &null).into_lua_err();
+    }
     let config = EncodeDecodeConfig::from(format);
     decode(bs, lua, config)
 }

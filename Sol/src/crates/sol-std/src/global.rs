@@ -8,6 +8,10 @@ use mlua::prelude::*;
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum SolStandardGlobal {
     GTable,
+    #[cfg(feature = "luau")]
+    Load,
+    #[cfg(feature = "luau")]
+    Loadstring,
     Print,
     Require,
     Version,
@@ -20,6 +24,10 @@ impl SolStandardGlobal {
     */
     pub const ALL: &'static [Self] = &[
         Self::GTable,
+        #[cfg(feature = "luau")]
+        Self::Load,
+        #[cfg(feature = "luau")]
+        Self::Loadstring,
         Self::Print,
         Self::Require,
         Self::Version,
@@ -33,6 +41,10 @@ impl SolStandardGlobal {
     pub fn name(&self) -> &'static str {
         match self {
             Self::GTable => "_G",
+            #[cfg(feature = "luau")]
+            Self::Load => "load",
+            #[cfg(feature = "luau")]
+            Self::Loadstring => "loadstring",
             Self::Print => "print",
             Self::Require => "require",
             Self::Version => "_VERSION",
@@ -52,6 +64,10 @@ impl SolStandardGlobal {
     pub fn create(&self, lua: Lua) -> LuaResult<LuaValue> {
         let res = match self {
             Self::GTable => crate::globals::g_table::create(lua),
+            #[cfg(feature = "luau")]
+            Self::Load => sol_std_luau::create_load_global(&lua).map(LuaValue::Function),
+            #[cfg(feature = "luau")]
+            Self::Loadstring => sol_std_luau::create_loadstring_global(&lua).map(LuaValue::Function),
             Self::Print => crate::globals::print::create(lua),
             Self::Require => crate::globals::require::create(lua),
             Self::Version => crate::globals::version::create(lua),
@@ -73,6 +89,10 @@ impl FromStr for SolStandardGlobal {
         let low = s.trim().to_ascii_lowercase();
         Ok(match low.as_str() {
             "_g" => Self::GTable,
+            #[cfg(feature = "luau")]
+            "load" => Self::Load,
+            #[cfg(feature = "luau")]
+            "loadstring" => Self::Loadstring,
             "print" => Self::Print,
             "require" => Self::Require,
             "_version" => Self::Version,

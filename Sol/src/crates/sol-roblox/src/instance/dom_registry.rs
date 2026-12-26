@@ -20,6 +20,11 @@ use std::{
 
 use rbx_dom_weak::{InstanceBuilder as DomInstanceBuilder, WeakDom, types::Ref as DomRef};
 
+#[cfg(feature = "mlua")]
+mod children;
+#[cfg(feature = "mlua")]
+pub(super) use children::{ChildState, find_named_child, watch_child};
+
 pub type DomId = u64;
 
 struct Registry {
@@ -33,6 +38,15 @@ struct Registry {
     ids: Vec<DomId>,
     next_id: DomId,
     default_id: Option<DomId>,
+    #[cfg(feature = "mlua")]
+    children: children::ChildSearch,
+}
+
+impl Registry {
+    fn changing(&mut self, _id: DomId) {
+        #[cfg(feature = "mlua")]
+        self.children.invalidate(_id);
+    }
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
@@ -41,6 +55,8 @@ static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
         ids: Vec::new(),
         next_id: 1,
         default_id: None,
+        #[cfg(feature = "mlua")]
+        children: children::ChildSearch::default(),
     })
 });
 
@@ -113,7 +129,21 @@ pub fn with<R>(dom_id: DomId, f: impl FnOnce(&WeakDom) -> R) -> Option<R> {
 */
 pub fn with_mut<R>(dom_id: DomId, f: impl FnOnce(&mut WeakDom) -> R) -> Option<R> {
     let mut reg = lock();
+    // Callers can edit names and child lists directly through the raw DOM.
+    reg.changing(dom_id);
     reg.doms.get_mut(&dom_id).map(f)
+}
+
+// Property writes cannot rename or move children, so they need not wake any waiters.
+pub(super) fn edit_properties(
+    instance: &super::Instance,
+    edit: impl FnOnce(&mut rbx_dom_weak::UstrMap<rbx_dom_weak::types::Variant>),
+) {
+    let mut reg = lock();
+    let node = reg.doms.get_mut(&instance.dom_id)
+        .and_then(|dom| dom.get_by_ref_mut(instance.dom_ref))
+        .expect("Failed to find instance in document");
+    edit(&mut node.properties);
 }
 
 /**
@@ -145,6 +175,7 @@ pub fn with_default_mut<R>(f: impl FnOnce(&mut WeakDom) -> R) -> (DomId, R) {
     let mut reg = lock();
 
     let id = default_dom(&mut reg);
+    reg.changing(id);
     let dom = reg.doms.get_mut(&id).expect("Failed to find default dom");
 
     (id, f(dom))
@@ -243,6 +274,7 @@ pub fn reparent(
         }
     }
 
+    reg.changing(child_dom);
     match parent {
         None => {
             if let Some(dom) = reg.doms.get_mut(&child_dom) {
@@ -258,6 +290,7 @@ pub fn reparent(
             Vec::new()
         }
         Some((parent_dom, parent_ref)) => {
+            reg.changing(parent_dom);
             let moved = match reg.doms.get(&child_dom) {
                 Some(dom) => collect_subtree(dom, child_ref),
                 None => return Vec::new(),
@@ -320,6 +353,7 @@ fn drop_if_empty(reg: &mut Registry, dom_id: DomId) {
 */
 pub fn destroy(dom_id: DomId, dom_ref: DomRef) -> bool {
     let mut reg = lock();
+    reg.changing(dom_id);
 
     let destroyed = reg.doms.get_mut(&dom_id).is_some_and(|dom| {
         let exists = dom.get_by_ref(dom_ref).is_some();

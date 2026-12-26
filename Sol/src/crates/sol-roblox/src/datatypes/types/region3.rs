@@ -83,17 +83,10 @@ impl LuaExportsTable for Region3 {
                 )
             {
                 Ok(Region3::from_cframe_size(cframe.0, size.0))
-            } else if let Ok((min, max)) = <(
-                Option<LuaUserDataRef<Vector3>>,
-                Option<LuaUserDataRef<Vector3>>,
-            )>::from_lua_multi(args, lua)
+            } else if let Ok((min, max)) =
+                <(LuaUserDataRef<Vector3>, LuaUserDataRef<Vector3>)>::from_lua_multi(args, lua)
             {
-                // Missing corners default to Vector3.zero, matching the
-                // engine constructor (min: Vector3 = zero, max: ...).
-                Ok(Region3::from_min_max(
-                    min.map_or(Vec3::ZERO, |v| (*v).0),
-                    max.map_or(Vec3::ZERO, |v| (*v).0),
-                ))
+                Ok(Region3::from_min_max(min.0, max.0))
             } else {
                 // FUTURE: Better error message here using given arg types
                 Err(LuaError::RuntimeError(

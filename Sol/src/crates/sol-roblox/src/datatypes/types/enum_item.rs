@@ -55,20 +55,18 @@ impl LuaUserData for EnumItem {
     }
 
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(LuaMetaMethod::Index, |_, this, key: LuaValue| {
+        methods.add_meta_method(LuaMetaMethod::Index, |_, _this, key: LuaValue| {
             Err::<LuaValue, LuaError>(LuaError::RuntimeError(format!(
-                "{} is not a valid member of \"{}\"",
-                lua_key_to_string(&key),
-                this
+                "{} is not a valid member of EnumItem",
+                lua_key_to_string(&key)
             )))
         });
         methods.add_meta_method(
             LuaMetaMethod::NewIndex,
-            |_, this, (key, _value): (LuaValue, LuaValue)| {
+            |_, _this, (key, _value): (LuaValue, LuaValue)| {
                 Err::<LuaValue, LuaError>(LuaError::RuntimeError(format!(
-                    "{} is not a valid member of \"{}\"",
-                    lua_key_to_string(&key),
-                    this
+                    "{} is not a valid member of EnumItem",
+                    lua_key_to_string(&key)
                 )))
             },
         );

@@ -114,6 +114,67 @@ pub(crate) struct PropertyInfo {
     pub migration: Option<&'static PropertyMigration<'static>>,
 }
 
+/// Every property name the reflection database declares as an alias of
+/// another property, across all classes. Built once from the static database.
+fn alias_names() -> &'static HashSet<&'static str> {
+    static ALIAS_NAMES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+        let db = rbx_reflection_database::get().unwrap();
+        let mut names = HashSet::new();
+        for class in db.classes.values() {
+            for (name, prop) in &class.properties {
+                if matches!(prop.kind, PropertyKind::Alias { .. }) {
+                    names.insert(*name);
+                }
+            }
+        }
+        names
+    });
+    &ALIAS_NAMES
+}
+
+/**
+    Follows `PropertyKind::Alias` links - deprecated lowercase names such as
+    `size` for `Size` or `maxHealth` for `MaxHealth` - to the canonical
+    property the engine stores. Returns `None` when the name is not an alias.
+
+    The chain is bounded: the database has single-hop aliases, and a malformed
+    cyclic one must not recurse forever.
+*/
+#[must_use]
+pub(crate) fn resolve_property_alias(
+    instance_class: &str,
+    property_name: &str,
+) -> Option<&'static str> {
+    // Property access calls this first, and almost every name is canonical.
+    // One set lookup rejects those before the class-chain walk and the
+    // per-call allocation below.
+    if !alias_names().contains(property_name) {
+        return None;
+    }
+    let db = rbx_reflection_database::get().unwrap();
+    let mut current = property_name;
+    let mut resolved: Option<&'static str> = None;
+    let mut seen = HashSet::from([property_name]);
+    for _ in 0..8 {
+        let alias = walk_class_chain(instance_class, |class_name| {
+            let prop = db.classes.get(class_name)?.properties.get(current)?;
+            match &prop.kind {
+                PropertyKind::Alias { alias_for } => Some(*alias_for),
+                _ => None,
+            }
+        });
+        let Some(alias) = alias else { break };
+        // A cycle would make the caller's forwarding recurse forever:
+        // treat the chain as unresolved instead.
+        if !seen.insert(alias) {
+            return None;
+        }
+        resolved = Some(alias);
+        current = alias;
+    }
+    resolved
+}
+
 /**
     Finds the info of a property of the given class.
 
@@ -249,20 +310,6 @@ fn compute_property_info(instance_class: &str, property_name: &str) -> Option<Pr
 }
 
 /**
-    Checks if a class is marked NotCreatable, meaning `Instance.new` must
-    refuse to create it (services, abstract base classes, ...).
-
-    Tags are not inherited: `Part` descends from the NotCreatable `BasePart`
-    but is itself creatable, so only the exact class is checked.
-*/
-pub fn class_is_not_creatable(class_name: impl AsRef<str>) -> bool {
-    let db = rbx_reflection_database::get().unwrap();
-    db.classes
-        .get(class_name.as_ref())
-        .is_some_and(|class| class.tags.contains(&ClassTag::NotCreatable))
-}
-
-/**
     Checks if an instance class exists in the reflection database, or has been
     registered as a custom class through [`register_custom_class`].
 */
@@ -270,6 +317,25 @@ pub fn class_exists(class_name: impl AsRef<str>) -> bool {
     let class_name = class_name.as_ref();
     let db = rbx_reflection_database::get().unwrap();
     db.classes.contains_key(class_name) || custom_classes().read().unwrap().contains_key(class_name)
+}
+
+/**
+    Checks whether a class may be constructed through `Instance.new`.
+
+    The engine refuses every class tagged `NotCreatable` - services and
+    singletons included: they are only reachable through `GetService`.
+    Classes registered through [`register_custom_class`] are creatable.
+*/
+#[must_use]
+pub fn class_is_creatable(class_name: impl AsRef<str>) -> bool {
+    let class_name = class_name.as_ref();
+    let db = rbx_reflection_database::get().unwrap();
+    match db.classes.get(class_name) {
+        Some(descriptor) => !descriptor
+            .tags
+            .contains(&rbx_reflection::ClassTag::NotCreatable),
+        None => true,
+    }
 }
 
 /**

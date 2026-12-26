@@ -76,23 +76,47 @@ fn is_executor_name(name: &str) -> bool {
     EXECUTOR_EXPORT_NAMES.iter().any(|n| *n == name)
 }
 
-/**
-    Environment variable that gates the non-client Roblox globals.
-
-    `Enum` is injected for every script, the way a Roblox client has it.
-    `game` and `workspace` are executor-shaped names that a plain Sol
-    script does not have, so they are only injected when this variable is
-    set to `1`.
-*/
-const ROBLOX_GLOBALS_ENV: &str = "SOL_ROBLOX_GLOBALS";
-
 /// Registry key holding the per-state `game`/`workspace` singletons.
 const ROBLOX_GLOBALS_REGISTRY_KEY: &str = "__sol_roblox_globals";
 
-/// Whether `SOL_ROBLOX_GLOBALS=1` asked for `game` and `workspace`.
-fn roblox_globals_enabled() -> bool {
-    std::env::var(ROBLOX_GLOBALS_ENV).is_ok_and(|value| value == "1")
-}
+/**
+    Datatype constructors that a genuine Roblox client exposes as
+    globals, by their `@sol/roblox` export name.
+
+    Only names that really are engine globals are listed: `UniqueId`,
+    `FloatCurveKey`, `RotationCurveKey` and `Path2DControlPoint` are
+    exported datatypes but are not constructible globals in Roblox, so
+    they stay reachable only through `require("@sol/roblox")`.
+*/
+const DATATYPE_GLOBALS: &[&str] = &[
+    "Axes",
+    "BrickColor",
+    "CFrame",
+    "Color3",
+    "ColorSequence",
+    "ColorSequenceKeypoint",
+    "Content",
+    "Faces",
+    "Font",
+    "Instance",
+    "NumberRange",
+    "NumberSequence",
+    "NumberSequenceKeypoint",
+    "PathWaypoint",
+    "PhysicalProperties",
+    "Random",
+    "Ray",
+    "Rect",
+    "Region3",
+    "Region3int16",
+    "TweenInfo",
+    "UDim",
+    "UDim2",
+    "Vector2",
+    "Vector2int16",
+    "Vector3",
+    "Vector3int16",
+];
 
 /**
     Creates (once per Lua state) and returns the `game` and `workspace`
@@ -139,35 +163,52 @@ fn roblox_singletons(lua: &Lua) -> LuaResult<(LuaValue, LuaValue)> {
 /**
     Injects the Roblox globals into the given Lua state / VM.
 
-    `Enum` is always injected - every Roblox script has it - and it is the
-    exact same userdata the `roblox` library returns, so
+    Every name is the exact same value the `roblox` library returns, so
     `rawequal(Enum, require("@sol/roblox").Enum)` holds and items reached
-    through either path are identical.
+    through either path are identical:
 
-    `game` and `workspace` are only injected when `SOL_ROBLOX_GLOBALS=1`,
-    see [`roblox_singletons`].
+    - `Enum` and the datatype constructors listed in [`DATATYPE_GLOBALS`]
+      (`Instance`, `Vector3`, `CFrame`, `Color3`, `UDim2`, ...),
+    - `game` and `workspace`, see [`roblox_singletons`],
+    - `shared`, a plain table shared by every script in the VM,
+    - `DateTime`, from the `datetime` standard library.
 
     # Errors
 
-    Errors when out of memory, if the given module has no `Enum`, or if
-    the requested `game`/`workspace` singletons can not be created.
+    Errors when out of memory, if the given module is missing one of the
+    globals, or if the `game`/`workspace` singletons can not be created.
 */
 pub fn inject_globals(lua: &Lua, roblox_module: &LuaTable) -> LuaResult<()> {
+    let globals = lua.globals();
+
     let enum_value: LuaValue = roblox_module.get("Enum")?;
     if enum_value.is_nil() {
         return Err(LuaError::runtime(
             "roblox module does not export the Enum singleton",
         ));
     }
-
-    let globals = lua.globals();
     globals.set("Enum", enum_value)?;
 
-    if roblox_globals_enabled() {
-        let (game, workspace) = roblox_singletons(lua)?;
-        globals.set("game", game)?;
-        globals.set("workspace", workspace)?;
+    for name in DATATYPE_GLOBALS {
+        let value: LuaValue = roblox_module.get(*name)?;
+        if value.is_nil() {
+            return Err(LuaError::runtime(format!(
+                "roblox module does not export the {name} datatype",
+            )));
+        }
+        globals.set(*name, value)?;
     }
+
+    let (game, workspace) = roblox_singletons(lua)?;
+    globals.set("game", game)?;
+    globals.set("workspace", workspace)?;
+
+    // `shared` is the plain per-VM table every script in a place sees; Sol
+    // runs each place in one Lua state, so a fresh table per state is exact.
+    let shared = lua.create_table()?;
+    globals.set("shared", shared)?;
+
+    globals.set("DateTime", sol_std_datetime::module(lua.clone())?)?;
 
     Ok(())
 }
@@ -175,8 +216,8 @@ pub fn inject_globals(lua: &Lua, roblox_module: &LuaTable) -> LuaResult<()> {
 /**
     Creates the `roblox` standard library module.
 
-    Also injects the Roblox globals - `Enum` always, `game`/`workspace`
-    when `SOL_ROBLOX_GLOBALS=1` - see [`inject_globals`].
+    Also injects the Roblox globals - `Enum`, the datatype constructors,
+    `game`, `workspace` and `DateTime` - see [`inject_globals`].
 
     # Errors
 
@@ -384,6 +425,37 @@ mod tests {
                 assert(rawequal(Enum, roblox.Enums))
                 assert(tostring(Enum) == "Enum")
                 assert(#roblox.Enums:GetEnums() > 600)
+            "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
+    #[test]
+    fn datatypes_and_singletons_are_globals() {
+        let lua = Lua::new();
+        let module = module(lua.clone()).unwrap();
+        lua.globals().set("roblox", module).unwrap();
+        lua.load(
+            r#"
+                for _, name in {
+                    "Instance", "Vector3", "Vector2", "CFrame", "Color3",
+                    "UDim", "UDim2", "BrickColor", "Ray", "Region3", "Rect",
+                    "NumberRange", "NumberSequence", "ColorSequence",
+                    "PhysicalProperties", "TweenInfo", "Font", "Axes", "Faces",
+                    "Random",
+                } do
+                    assert(typeof(_G[name]) == "table", name .. " is not a global")
+                    assert(rawequal(_G[name], roblox[name]), name .. " differs")
+                end
+                assert(typeof(shared) == "table")
+                assert(rawequal(shared, _G.shared))
+                assert(typeof(game) == "Instance")
+                assert(typeof(workspace) == "Instance")
+                assert(game.Workspace == workspace)
+                assert(workspace.Parent == game)
+                assert(typeof(DateTime) == "table")
+                assert(typeof(DateTime.now()) == "DateTime")
             "#,
         )
         .exec()

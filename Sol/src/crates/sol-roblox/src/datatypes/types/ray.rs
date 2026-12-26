@@ -39,18 +39,13 @@ impl LuaExportsTable for Ray {
     const EXPORT_NAME: &'static str = "Ray";
 
     fn create_exports_table(lua: Lua) -> LuaResult<LuaTable> {
-        let ray_new = |_: &Lua,
-                       (origin, direction): (
-            Option<LuaUserDataRef<Vector3>>,
-            Option<LuaUserDataRef<Vector3>>,
-        )| {
-            // Both arguments default to Vector3.zero, like the engine
-            // constructor (Origin: Vector3 = Vector3.zero, Direction: ...).
-            Ok(Ray {
-                origin: origin.map_or(Vec3::ZERO, |v| (*v).0),
-                direction: direction.map_or(Vec3::ZERO, |v| (*v).0),
-            })
-        };
+        let ray_new =
+            |_: &Lua, (origin, direction): (LuaUserDataRef<Vector3>, LuaUserDataRef<Vector3>)| {
+                Ok(Ray {
+                    origin: origin.0,
+                    direction: direction.0,
+                })
+            };
 
         TableBuilder::new(lua)?
             .with_function("new", ray_new)?

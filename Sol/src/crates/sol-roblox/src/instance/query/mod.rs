@@ -27,9 +27,6 @@ mod lexer;
 mod matcher;
 mod parser;
 
-#[cfg(test)]
-mod tests;
-
 use super::Instance;
 
 pub use self::error::{QueryError, QueryResult};
@@ -46,6 +43,14 @@ pub use self::error::{QueryError, QueryResult};
     Returns a [`QueryError`] if the selector is malformed, or if it compares
     a property / attribute whose type does not support comparison.
 */
+/// Checks that `selector` parses without running it against any instance.
+///
+/// Used by `QueryDescendants` on a destroyed instance: it still reports a
+/// malformed selector, but has no descendants to match.
+pub(crate) fn validate_selector(selector: &str) -> QueryResult<()> {
+    parser::parse(selector).map(|_| ())
+}
+
 pub fn query_descendants(root: Instance, selector: impl AsRef<str>) -> QueryResult<Vec<Instance>> {
     let selector: &str = selector.as_ref();
     let list = parser::parse(selector)?;

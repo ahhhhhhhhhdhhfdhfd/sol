@@ -14,10 +14,13 @@ workspace = true
 
 [features]
 default = ["mlua"]
-mlua = ["dep:mlua", "dep:sol-utils"]
+mlua = ["dep:mlua", "dep:sol-utils", "dep:async-io", "dep:event-listener", "dep:futures-lite"]
 
 [dependencies]
-mlua = { version = "0.12.3", optional = true, features = ["luau"] }
+mlua = { version = "0.12.3", optional = true, features = ["luau", "async"] }
+async-io = { version = "2.4", optional = true }
+event-listener = { version = "5.4", optional = true }
+futures-lite = { version = "2.6", optional = true }
 
 glam = "0.34"
 rand = "0.10"

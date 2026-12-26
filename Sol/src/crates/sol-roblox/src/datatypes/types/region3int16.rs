@@ -26,18 +26,13 @@ impl LuaExportsTable for Region3int16 {
     const EXPORT_NAME: &'static str = "Region3int16";
 
     fn create_exports_table(lua: Lua) -> LuaResult<LuaTable> {
-        let region3int16_new = |_: &Lua,
-                                (min, max): (
-            Option<LuaUserDataRef<Vector3int16>>,
-            Option<LuaUserDataRef<Vector3int16>>,
-        )| {
-            // Missing bounds default to a zero vector, matching the engine
-            // constructor.
-            Ok(Region3int16 {
-                min: min.map_or(IVec3::ZERO, |v| (*v).0),
-                max: max.map_or(IVec3::ZERO, |v| (*v).0),
-            })
-        };
+        let region3int16_new =
+            |_: &Lua, (min, max): (LuaUserDataRef<Vector3int16>, LuaUserDataRef<Vector3int16>)| {
+                Ok(Region3int16 {
+                    min: min.0,
+                    max: max.0,
+                })
+            };
 
         TableBuilder::new(lua)?
             .with_function("new", region3int16_new)?
@@ -59,7 +54,7 @@ impl LuaUserData for Region3int16 {
 
 impl fmt::Display for Region3int16 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}; {}", Vector3int16(self.min), Vector3int16(self.max))
+        write!(f, "{}, {}", Vector3int16(self.min), Vector3int16(self.max))
     }
 }
 

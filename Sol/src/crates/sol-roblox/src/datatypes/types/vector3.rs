@@ -5,7 +5,7 @@ use glam::Vec3;
 use mlua::{Variadic, prelude::*};
 use rbx_dom_weak::types::Vector3 as DomVector3;
 
-use sol_utils::TableBuilder;
+use sol_utils::{TableBuilder, fmt::write_number};
 
 use crate::{
     datatypes::util::{flush_subnormal_f32, format_f32_9g, round_float_decimal, unit_vec3_safe},
@@ -35,6 +35,28 @@ fn flushed(v: Vec3) -> Vec3 {
         flush_subnormal_f32(v.y),
         flush_subnormal_f32(v.z),
     )
+}
+
+fn angle_vector(value: &LuaValue, index: usize) -> LuaResult<Vec3> {
+    let kind = match value {
+        LuaValue::Vector(v) => return Ok(flushed(Vec3::new(v.x(), v.y(), v.z()))),
+        LuaValue::UserData(ud) => {
+            if let Ok(v) = ud.borrow::<Vector3>() {
+                return Ok(flushed(v.0));
+            }
+            ud.type_name()?.to_string_lossy()
+        }
+        LuaValue::Integer(_) => "number".to_owned(),
+        other => other.type_name().to_owned(),
+    };
+    Err(LuaError::runtime(format!(
+        "invalid argument #{index} (Vector3 expected, got {kind})"
+    )))
+}
+
+fn angle_dot(a: Vec3, b: Vec3) -> f32 {
+    let products = flushed(a * b);
+    flush_subnormal_f32(flush_subnormal_f32(products.x + products.y) + products.z)
 }
 
 impl LuaExportsTable for Vector3 {
@@ -116,27 +138,26 @@ impl LuaUserData for Vector3 {
 
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         // Methods
-        methods.add_method(
-            "Angle",
-            |_, this, (rhs, axis): (LuaUserDataRef<Vector3>, Option<LuaUserDataRef<Vector3>>)| {
-                // Roblox computes the angle as acosf of the clamped normalized dot
-                // product in float arithmetic (subnormal inputs flush to zero).
-                let a = flushed(this.0);
-                let b = flushed(rhs.0);
-                let denom = a.length() * b.length();
-                let cos = if denom == 0.0 {
-                    f32::NAN
-                } else {
-                    (a.dot(b) / denom).clamp(-1.0, 1.0)
-                };
-                let angle = cos.acos();
-                // With an axis, the sign of the angle follows the right-hand rule about it.
-                Ok(match axis {
-                    Some(axis) if a.cross(b).dot(flushed(axis.0)) < 0.0 => -angle,
-                    _ => angle,
-                })
-            },
-        );
+        methods.add_method("Angle", |_, this, args: LuaMultiValue| {
+            let Some(rhs) = args.front() else {
+                return Err(LuaError::runtime(
+                    "Invalid number of arguments: 1, Vector3.Angle expect 2 or 3",
+                ));
+            };
+            let a = flushed(this.0);
+            let b = angle_vector(rhs, 2)?;
+            let cross = flushed(a.cross(b));
+            // atan2 retains small rotations even when the normalized dot rounds to one.
+            let magnitude = angle_dot(cross, cross).sqrt();
+            let angle =
+                f64::from(magnitude.atan2(angle_dot(a, b))).clamp(0.0, std::f64::consts::PI);
+            if let Some(axis) = args.get(1)
+                && angle_dot(cross, angle_vector(axis, 3)?) < 0.0
+            {
+                return Ok(-angle);
+            }
+            Ok(angle)
+        });
         methods.add_method("Cross", |_, this, rhs: LuaUserDataRef<Vector3>| {
             Ok(Vector3(flushed(this.0).cross(flushed(rhs.0))))
         });
@@ -212,7 +233,25 @@ impl LuaUserData for Vector3 {
         });
         // Metamethods
         methods.add_meta_method(LuaMetaMethod::Eq, userdata_impl_eq);
-        methods.add_meta_method(LuaMetaMethod::ToString, userdata_impl_to_string);
+        // Direct vectors use Luau numbers. Ray and Region3 use the nine-digit Display below.
+        methods.add_meta_method(LuaMetaMethod::ToString, |lua, this, ()| {
+            let v = flushed(this.0);
+            let mut text = String::with_capacity(64);
+            for component in [v.x, v.y, v.z] {
+                if !text.is_empty() {
+                    text.push_str(", ");
+                }
+                let n = f64::from(component);
+                if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                    write_number(&mut text, n).expect("writing to a String");
+                } else {
+                    // Luau rounds halfway decimal digits to even; Rust's shortest format does not.
+                    let number = LuaString::from_lua(LuaValue::Number(n), lua)?;
+                    text.push_str(&number.to_str()?);
+                }
+            }
+            Ok(text)
+        });
         methods.add_meta_method(LuaMetaMethod::Unm, userdata_impl_unm);
         methods.add_meta_method(LuaMetaMethod::Add, userdata_impl_add);
         methods.add_meta_method(LuaMetaMethod::Sub, userdata_impl_sub);

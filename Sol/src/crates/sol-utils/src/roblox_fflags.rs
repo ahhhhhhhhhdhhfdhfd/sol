@@ -39,10 +39,8 @@ pub(crate) const ROBLOX_FFLAGS: &[(&str, bool)] = &[
 /**
     Applies [`ROBLOX_FFLAGS`] once per process.
 
-    `SOL_ROBLOX_FFLAGS=0` (or `LUNE_ROBLOX_FFLAGS=0`) keeps Luau's own
-    defaults. Flags the linked Luau does not declare are reported on stderr
-    once - a flag that silently failed would make the runtime look configured
-    when it is not.
+    `SOL_ROBLOX_FFLAGS=0` keeps Luau's defaults. Set `SOL_ROBLOX_FFLAGS_VERBOSE=1`
+    to report flags the linked Luau build does not declare.
 */
 pub fn apply_roblox_fflags() {
     static APPLY: Once = Once::new();
@@ -58,7 +56,9 @@ pub fn apply_roblox_fflags() {
         let verbose = std::env::var_os("SOL_ROBLOX_FFLAGS_VERBOSE").is_some();
         for (name, enabled) in ROBLOX_FFLAGS {
             if Lua::set_fflag(name, *enabled).is_err() && verbose {
-                eprintln!("note: Luau fast flag `{name}` did not apply (not declared by this Luau build)");
+                eprintln!(
+                    "note: Luau fast flag `{name}` did not apply (not declared by this Luau build)"
+                );
             }
         }
     });

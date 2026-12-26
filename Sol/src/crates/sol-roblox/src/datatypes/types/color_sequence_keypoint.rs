@@ -59,12 +59,12 @@ impl LuaUserData for ColorSequenceKeypoint {
 
 impl fmt::Display for ColorSequenceKeypoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Roblox prints keypoints as `"<time> <color> "`, with the color as
-        // its three %g channels.
+        // Roblox: space-separated %g fields (time R G B), then the trailing
+        // envelope-style "0 " field, as in Studio.
         let Color3 { r, g, b } = self.color;
         write!(
             f,
-            "{} {}, {}, {} ",
+            "{} {} {} {} 0 ",
             format_f32_g(self.time, 6),
             format_f32_g(r, 6),
             format_f32_g(g, 6),
